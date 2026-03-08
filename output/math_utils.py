@@ -3,14 +3,16 @@ def add_numbers(a: float, b: float) -> float:
     Calculates the sum of two numerical values.
 
     Args:
-        a (float): The first number to add.
-        b (float): The second number to add.
+        a: The first number to add.
+        b: The second number to add.
 
     Returns:
-        float: The sum of a and b.
+        The arithmetic sum of the two input numbers.
 
-    Example:
-        >>> add_numbers(5.5, 4.5)
-        10.0
+    Raises:
+        TypeError: If inputs are not int or float.
     """
+    if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+        raise TypeError("Inputs must be numerical values.")
+
     return float(a + b)

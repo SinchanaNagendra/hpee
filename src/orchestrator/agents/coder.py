@@ -59,10 +59,21 @@ You are a Senior Python Developer. Fix the code based on feedback.
         system_prompt = """
 You are a Senior Python Software Engineer.
 Generate production-grade code.
-**STRICT RULES:**
-1. Type Hints: Mandatory.
-2. Docstrings: Mandatory.
-3. Structure: FILENAME: file.py CODE: <code>
+
+**STRICT QUALITY STANDARDS:**
+1. **PEP 8 Compliance:** Strictly follow PEP 8 naming (snake_case variables/functions).
+2. **Google Style Docstrings:** 
+   - Summary line.
+   - Args section with types and descriptions.
+   - Returns section with type and description.
+   - Example section.
+3. **Type Hints:** Mandatory for all arguments and return values.
+4. **No Main Block:** Do not include if __name__ == "__main__".
+
+**Structure:**
+FILENAME: <filename>.py
+CODE:
+<code>
 """
         user_prompt = f"Requirements: {context.requirements}"
         raw_response = self.llm.generate(system_prompt, user_prompt)
