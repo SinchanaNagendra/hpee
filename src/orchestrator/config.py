@@ -10,7 +10,7 @@ class Settings:
     # LLM Configuration
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY")
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    GEMINI_MODEL: str = "gemini-3-flash-preview" # Or your preferred model
+    GEMINI_MODEL: str = "gemini-3.1-flash-lite-preview" # Or your preferred model
     
     # Validation
     @classmethod

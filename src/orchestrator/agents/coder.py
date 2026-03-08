@@ -1,4 +1,3 @@
-# src/orchestrator/agents/coder.py
 import re
 from ..agents.base import BaseAgent
 from ..core.context import WorkflowContext
@@ -13,7 +12,9 @@ class CoderAgent(BaseAgent):
         print(f"[{self.name}] Starting in {context.mode} mode...")
         
         try:
-            if context.mode == "GENERATE":
+            if context.feedback_message:
+                return self._fix_code(context)
+            elif context.mode == "GENERATE":
                 return self._generate_code(context)
             elif context.mode == "VALIDATE":
                 return self._validate_code(context)
@@ -27,25 +28,41 @@ class CoderAgent(BaseAgent):
             context.success = False
             context.error_message = f"[{self.name}] API Failed: {str(e)}"
             return context
-        except Exception as e:
-            context.success = False
-            context.error_message = f"[{self.name}] Error: {str(e)}"
-            return context
 
-    # --- MODE 1: GENERATE ---
+    def _fix_code(self, context: WorkflowContext) -> WorkflowContext:
+        print(f"[{self.name}] Attempting to fix code...")
+        
+        system_prompt = """
+You are a Senior Python Developer. Fix the code based on feedback.
+**RULES:**
+1. Output ONLY the source code logic.
+2. DO NOT include unit tests or 'if __name__ == "__main__' blocks.
+3. DO NOT import 'unittest' or 'pytest'.
+"""
+        fixed_source_code = {}
+        
+        for filename, code in context.source_code.items():
+            user_prompt = f"Current Code:\n{code}\n\nFeedback:\n{context.feedback_message}"
+            fixed_code = self.llm.generate(system_prompt, user_prompt)
+            
+            if "```python" in fixed_code:
+                fixed_code = fixed_code.split("```python")[1].split("```")[0].strip()
+            fixed_source_code[filename] = fixed_code
+            
+        context.source_code = fixed_source_code
+        context.feedback_message = ""
+        context.current_step = "CODE_FIXED"
+        context.success = True
+        return context
+
     def _generate_code(self, context: WorkflowContext) -> WorkflowContext:
         system_prompt = """
 You are a Senior Python Software Engineer.
-Your task is to generate production-grade code.
-
+Generate production-grade code.
 **STRICT RULES:**
-1. **Type Hints:** All functions MUST have argument and return type hints.
-2. **Docstrings:** All functions MUST have a docstring (Args, Returns, Raises).
-3. **Structure:** Output strictly as:
-FILENAME: <filename>.py
-CODE:
-<code>
-4. **No Markdown:** Do not use ```python blocks.
+1. Type Hints: Mandatory.
+2. Docstrings: Mandatory.
+3. Structure: FILENAME: file.py CODE: <code>
 """
         user_prompt = f"Requirements: {context.requirements}"
         raw_response = self.llm.generate(system_prompt, user_prompt)
@@ -54,26 +71,16 @@ CODE:
         context.source_code[filename] = code
         context.current_step = "CODE_GENERATED"
         context.success = True
-        print(f"[{self.name}] Generated {filename}")
         return context
 
-    # --- MODE 2: VALIDATE ---
     def _validate_code(self, context: WorkflowContext) -> WorkflowContext:
         new_source_code = {}
         
         for filename, code in context.source_code.items():
             print(f"[{self.name}] Validating {filename}...")
             
-            system_prompt = """
-You are a Senior Code Auditor. Improve the given code to meet production standards.
-
-**STRICT IMPROVEMENT RULES:**
-1. **Add Type Hints:** If missing, add them.
-2. **Add Docstrings:** If missing, add them.
-3. **Refactor:** Improve naming and logic if necessary.
-4. **No Markdown:** Output ONLY the improved Python code.
-"""
-            user_prompt = f"Code:\n```python\n{code}\n```"
+            system_prompt = "You are a Code Auditor. Add type hints and docstrings. Output ONLY code."
+            user_prompt = f"Code:\n{code}"
             improved_code = self.llm.generate(system_prompt, user_prompt)
             
             if "```python" in improved_code:
@@ -86,24 +93,14 @@ You are a Senior Code Auditor. Improve the given code to meet production standar
         context.success = True
         return context
 
-    # --- MODE 3: HYBRID ---
     def _hybrid_code(self, context: WorkflowContext) -> WorkflowContext:
         new_source_code = {}
         
         for filename, code in context.source_code.items():
             print(f"[{self.name}] Completing {filename}...")
             
-            system_prompt = """
-You are a Senior Python Developer. 
-Complete the logic for the provided skeleton code.
-
-**STRICT RULES:**
-1. **Logic:** Implement all 'pass' blocks.
-2. **Type Hints:** Add type hints to all arguments and return values.
-3. **Docstrings:** Add a docstring explaining the logic.
-4. **No Markdown:** Output ONLY the completed Python code.
-"""
-            user_prompt = f"Skeleton:\n```python\n{code}\n`\nRequirements: {context.requirements}"
+            system_prompt = "Complete the skeleton. Add type hints and docstrings. Output ONLY code."
+            user_prompt = f"Skeleton:\n{code}\nRequirements: {context.requirements}"
             completed_code = self.llm.generate(system_prompt, user_prompt)
             
             if "```python" in completed_code:
@@ -116,7 +113,6 @@ Complete the logic for the provided skeleton code.
         context.success = True
         return context
 
-    # --- HELPER ---
     def _parse_response(self, raw_response):
         filename = "main.py"
         code = raw_response
@@ -129,7 +125,6 @@ Complete the logic for the provided skeleton code.
         if code_match:
             code = code_match.group(1).strip()
         
-        # Final cleaning safety net
         if "```python" in code:
             code = code.split("```python")[1].split("```")[0].strip()
             
