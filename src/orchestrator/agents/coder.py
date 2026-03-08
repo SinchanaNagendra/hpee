@@ -35,13 +35,17 @@ class CoderAgent(BaseAgent):
     # --- MODE 1: GENERATE ---
     def _generate_code(self, context: WorkflowContext) -> WorkflowContext:
         system_prompt = """
-You are an expert Python Developer. 
-Output clean Python code only. 
-DO NOT use Markdown formatting (no ```python blocks).
-Structure your response strictly as:
+You are a Senior Python Software Engineer.
+Your task is to generate production-grade code.
+
+**STRICT RULES:**
+1. **Type Hints:** All functions MUST have argument and return type hints.
+2. **Docstrings:** All functions MUST have a docstring (Args, Returns, Raises).
+3. **Structure:** Output strictly as:
 FILENAME: <filename>.py
 CODE:
-<raw python code here>
+<code>
+4. **No Markdown:** Do not use ```python blocks.
 """
         user_prompt = f"Requirements: {context.requirements}"
         raw_response = self.llm.generate(system_prompt, user_prompt)
@@ -55,66 +59,78 @@ CODE:
 
     # --- MODE 2: VALIDATE ---
     def _validate_code(self, context: WorkflowContext) -> WorkflowContext:
-        # In this mode, the user provides a file path in requirements (simplification)
-        # OR we expect 'input_source_path' in context. Let's assume requirements contains the code for now, 
-        # or we use the file path logic.
+        new_source_code = {}
         
-        # Let's assume context.input_source_path is set by CLI
-        input_code = context.source_code.get("input_file.py") # Placeholder key
-        
-        system_prompt = """
-You are a code reviewer. Improve the given code:
-1. Add missing docstrings.
-2. Fix style issues.
-3. Optimize logic.
-Output ONLY the improved code.
+        for filename, code in context.source_code.items():
+            print(f"[{self.name}] Validating {filename}...")
+            
+            system_prompt = """
+You are a Senior Code Auditor. Improve the given code to meet production standards.
+
+**STRICT IMPROVEMENT RULES:**
+1. **Add Type Hints:** If missing, add them.
+2. **Add Docstrings:** If missing, add them.
+3. **Refactor:** Improve naming and logic if necessary.
+4. **No Markdown:** Output ONLY the improved Python code.
 """
-        user_prompt = f"Code:\n```python\n{input_code}\n```"
-        improved_code = self.llm.generate(system_prompt, user_prompt)
-        
-        context.source_code["improved_file.py"] = improved_code
+            user_prompt = f"Code:\n```python\n{code}\n```"
+            improved_code = self.llm.generate(system_prompt, user_prompt)
+            
+            if "```python" in improved_code:
+                improved_code = improved_code.split("```python")[1].split("```")[0].strip()
+            
+            new_source_code[filename] = improved_code
+            
+        context.source_code = new_source_code
+        context.current_step = "CODE_GENERATED"
         context.success = True
         return context
 
     # --- MODE 3: HYBRID ---
     def _hybrid_code(self, context: WorkflowContext) -> WorkflowContext:
-        # User provides skeleton
-        skeleton_code = context.source_code.get("input_file.py", "")
+        new_source_code = {}
         
-        system_prompt = """
-You are a Python Developer. Complete the logic for the provided skeleton code.
-Do not change function signatures. Implement the 'pass' blocks.
-Output ONLY the completed code.
+        for filename, code in context.source_code.items():
+            print(f"[{self.name}] Completing {filename}...")
+            
+            system_prompt = """
+You are a Senior Python Developer. 
+Complete the logic for the provided skeleton code.
+
+**STRICT RULES:**
+1. **Logic:** Implement all 'pass' blocks.
+2. **Type Hints:** Add type hints to all arguments and return values.
+3. **Docstrings:** Add a docstring explaining the logic.
+4. **No Markdown:** Output ONLY the completed Python code.
 """
-        user_prompt = f"Skeleton:\n```python\n{skeleton_code}\n`\nRequirements: {context.requirements}"
-        completed_code = self.llm.generate(system_prompt, user_prompt)
-        
-        context.source_code["completed_file.py"] = completed_code
+            user_prompt = f"Skeleton:\n```python\n{code}\n`\nRequirements: {context.requirements}"
+            completed_code = self.llm.generate(system_prompt, user_prompt)
+            
+            if "```python" in completed_code:
+                completed_code = completed_code.split("```python")[1].split("```")[0].strip()
+                
+            new_source_code[filename] = completed_code
+            
+        context.source_code = new_source_code
+        context.current_step = "CODE_GENERATED"
         context.success = True
         return context
 
-    # --- HELPER ---
     # --- HELPER ---
     def _parse_response(self, raw_response):
         filename = "main.py"
         code = raw_response
         
-        # 1. Extract Filename
         filename_match = re.search(r"FILENAME:\s*(.*\.py)", raw_response)
         if filename_match:
             filename = filename_match.group(1).strip()
-
-        # 2. Extract Code Block (Content after 'CODE:')
+            
         code_match = re.search(r"CODE:\s*([\s\S]*)", raw_response)
         if code_match:
             code = code_match.group(1).strip()
         
-        # 3. CLEAN MARKDOWN (Crucial Fix)
-        # Sometimes LLMs wrap code in ```python ... ``` despite instructions
+        # Final cleaning safety net
         if "```python" in code:
             code = code.split("```python")[1].split("```")[0].strip()
-        elif "```" in code:
-            # Fallback for generic backticks
-            code = code.split("```")[1].split("```")[0].strip()
             
         return filename, code

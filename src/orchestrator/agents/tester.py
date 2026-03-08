@@ -22,17 +22,12 @@ class TesterAgent(BaseAgent):
                 context.error_message = "No source code found in context."
                 return context
 
-            # 1. Generate Tests for each file in context
             for filename, code in context.source_code.items():
-                # Pass the filename to the generator!
                 test_code = self._generate_tests(code, filename)
                 test_filename = f"test_{filename}"
-                
-                # 2. Save Test File
                 path = self.file_manager.write_file(test_filename, test_code, directory="output")
                 print(f"[{self.name}] Generated test file: {path}")
 
-            # 3. Run Tests
             print(f"[{self.name}] Running pytest...")
             success, output = self.runner.run_pytest("output")
             
@@ -61,30 +56,31 @@ class TesterAgent(BaseAgent):
         module_name = source_filename.replace(".py", "")
         
         system_prompt = f"""
-You are a QA Engineer. Write comprehensive pytest unit tests for the provided code.
+You are a QA Engineer. Write comprehensive pytest unit tests.
 
-CRITICAL IMPORT RULE:
-The code is located in a file named '{source_filename}'.
-You MUST import the functions using: 'from {module_name} import function_name'.
+**STRATEGY:**
+1. **Behavior Analysis:** Analyze the provided code.
+   - Does it have error handling (raises)? -> Test for errors.
+   - Does it perform logic/math? -> Verify the logic.
+   - Does it lack error handling? -> Do NOT test for errors.
 
-TESTING STRATEGY (IMPORTANT):
-1. **Ground Truth:** If the function implements a standard algorithm (reversing, sorting, math, statistics), DO NOT manually calculate the expected result.
-   - Instead, write Python code inside the test to calculate the expected result using Python's standard library.
-   - Example for reversal: `expected = my_string[::-1]; assert func(my_string) == expected`
-   - Example for math: `expected = a + b; assert add(a, b) == expected`
-   - This allows you to test complex inputs (special characters, large numbers) without making mistakes.
+2. **Ground Truth Logic:**
+   - For calculations/logic, DO NOT hardcode expected values.
+   - Use Python's standard library to calculate the expected result dynamically.
+   - Example: `expected = len(s); assert func(s) == expected`
 
-2. **Complex Inputs:** Test with edge cases, special characters, and random data. Use the ground truth logic to verify them.
+3. **Generic Coverage:**
+   - Test standard inputs (Happy Path).
+   - Test edge cases (empty, zero, negatives).
+   - Test invalid types ONLY if the code explicitly checks for them.
 
-3. **Custom Logic:** If the logic is unique business logic (not a standard algorithm), use your best judgment for expected values.
-
-4. Output ONLY valid Python code.
+4. **Imports:** You MUST import from `{module_name}`.
+5. **Output:** ONLY valid Python code. No markdown.
 """
-        user_prompt = f"Code to test (from file {source_filename}):\n```python\n{source_code}\n```"
+        user_prompt = f"Code to test:\n```python\n{source_code}\n```"
         
         raw_response = self.llm.generate(system_prompt, user_prompt)
         
-        # Clean up potential markdown backticks
         code = raw_response
         if "```python" in code:
             code = code.split("```python")[1].split("```")[0].strip()
