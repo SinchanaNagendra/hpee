@@ -1,5 +1,6 @@
 import re
 from ..agents.base import BaseAgent
+from ..cli.console import display_code
 from ..core.context import WorkflowContext
 from ..llm.gemini_client import GeminiClient, LLMError
 from ..tools.file_manager import FileManager
@@ -29,10 +30,8 @@ class TesterAgent(BaseAgent):
                 path = self.file_manager.write_file(test_filename, test_code, directory="output")
                 print(f"[{self.name}] Generated test file: {path}")
 
-                # DEBUG: Show test code in terminal to verify correctness
-                print(f"\n[bold cyan]--- Generated Test Code ({test_filename}) ---[/bold cyan]")
-                print(test_code)
-                print("[bold cyan]---------------------------------------------[/bold cyan]\n")
+                # Show generated test code using Rich formatting
+                display_code(test_filename, test_code)
 
             print(f"[{self.name}] Running pytest...")
             
@@ -75,6 +74,10 @@ Write a pytest test suite for the provided code.
         user_prompt = f"Source Code:\n```python\n{source_code}\n```"
         
         raw_response = self.llm.generate(system_prompt, user_prompt)
+        
+        # Strip control characters (e.g. <ctrl63>) that some models inject
+        raw_response = re.sub(r'<ctrl\d+>', '', raw_response)
+        raw_response = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', raw_response)
         
         # Clean markdown
         code = raw_response

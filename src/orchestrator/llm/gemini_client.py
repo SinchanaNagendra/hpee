@@ -1,4 +1,5 @@
 # src/orchestrator/llm/gemini_client.py
+import re
 import time
 from openai import OpenAI, RateLimitError, APIError
 from orchestrator.config import settings
@@ -16,6 +17,13 @@ class GeminiClient:
         )
         self.model = settings.GEMINI_MODEL
 
+    @staticmethod
+    def _sanitize(text: str) -> str:
+        """Strip control‑character tokens (e.g. <ctrl63>) that some models inject."""
+        text = re.sub(r'<ctrl\d+>', '', text)
+        text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)
+        return text
+
     def generate(self, system_prompt: str, user_prompt: str, max_retries: int = 3) -> str:
         retries = 0
         while retries < max_retries:
@@ -28,7 +36,7 @@ class GeminiClient:
                     ],
                     temperature=0.3,
                 )
-                return response.choices[0].message.content
+                return self._sanitize(response.choices[0].message.content)
 
             except RateLimitError as e:
                 retries += 1
