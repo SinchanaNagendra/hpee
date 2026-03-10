@@ -122,6 +122,7 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 ## Checkpoint 1 — Code Review
 
 **What you see:**
+
 - The full generated/fixed code with syntax highlighting and line numbers
 - A color-coded **diff** (on retry iterations) showing exactly what changed
 - **Guardrail warnings** if the AI changed code outside the scope of feedback
@@ -129,13 +130,14 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 
 **Actions:**
 
-| Key | Action | When to use |
-|-----|--------|-------------|
-| `a` | **Approve** | Code looks correct — proceed to testing |
-| `r` | **Reject** | Something is wrong — type feedback describing the issue |
-| `e` | **Edit** | You want to fix the code yourself (paste code or provide a file path) |
+| Key | Action      | When to use                                                           |
+| --- | ----------- | --------------------------------------------------------------------- |
+| `a` | **Approve** | Code looks correct — proceed to testing                               |
+| `r` | **Reject**  | Something is wrong — type feedback describing the issue               |
+| `e` | **Edit**    | You want to fix the code yourself (paste code or provide a file path) |
 
 **On reject:** You'll be prompted to type feedback. Be specific — include function names and what's wrong:
+
 ```
 "The calculate_interest function doesn't handle negative principal values — add a ValueError check"
 ```
@@ -145,17 +147,18 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 ## Checkpoint 2 — Test Results
 
 **What you see:**
+
 - Pass/fail status and coverage percentage
 - Full pytest output in a bordered panel
 
 **Actions:**
 
-| Key | Action | When to use |
-|-----|--------|-------------|
-| `a` | **Approve** | Tests pass and look correct — proceed to review |
-| `r` | **Reject** | Tests are bad or code needs fixing — type feedback |
-| `e` | **Edit** | You want to paste your own test code (replaces AI-generated tests, then pytest re-runs automatically) |
-| `s` | **Skip** | You don't care about tests right now — proceed with a warning |
+| Key | Action      | When to use                                                                                           |
+| --- | ----------- | ----------------------------------------------------------------------------------------------------- |
+| `a` | **Approve** | Tests pass and look correct — proceed to review                                                       |
+| `r` | **Reject**  | Tests are bad or code needs fixing — type feedback                                                    |
+| `e` | **Edit**    | You want to paste your own test code (replaces AI-generated tests, then pytest re-runs automatically) |
+| `s` | **Skip**    | You don't care about tests right now — proceed with a warning                                         |
 
 **On edit:** You can paste your own pytest code (type `END` on its own line when done), or provide a file path to a test file you already wrote. Pytest will re-run automatically with your tests.
 
@@ -164,6 +167,7 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 ## Checkpoint 3 — Final Review
 
 **What you see:**
+
 - **Metrics table** — execution time, lines of code, coverage, pylint score, security issues
 - **Test failure details** (if tests failed)
 - **Code review report** from the Reviewer Agent
@@ -171,11 +175,11 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 
 **Actions:**
 
-| Key | Action | When to use |
-|-----|--------|-------------|
-| `a` | **Approve** | Everything looks good — save to `output/` and finish |
-| `r` | **Reject** | Not ready — provide feedback and loop back for another attempt |
-| `e` | **Edit** | Make a final manual fix before saving |
+| Key | Action      | When to use                                                    |
+| --- | ----------- | -------------------------------------------------------------- |
+| `a` | **Approve** | Everything looks good — save to `output/` and finish           |
+| `r` | **Reject**  | Not ready — provide feedback and loop back for another attempt |
+| `e` | **Edit**    | Make a final manual fix before saving                          |
 
 ---
 
@@ -184,7 +188,9 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 When you choose `[e]dit` at any checkpoint, you have three ways to provide code:
 
 ### Option 1: Paste code inline
+
 When prompted, paste your corrected code directly. Type `END` on its own line to finish:
+
 ```
 def add(a, b):
     return a + b
@@ -192,12 +198,15 @@ END
 ```
 
 ### Option 2: Provide a file path
+
 Type the full path to a file on disk:
+
 ```
 C:\Users\you\fixed_code.py
 ```
 
 ### Option 3: Provide short inline code
+
 If your input is longer than 20 characters, it's treated as inline code automatically.
 
 > **Note:** If you have multiple source files, you'll be asked which file to edit.
@@ -223,21 +232,21 @@ The feedback table appears at Checkpoint 3 (and sometimes Checkpoint 1) showing 
 
 ### Severity levels
 
-| Icon | Level | Meaning |
-|------|-------|---------|
-| 🔴 | **CRITICAL** | Must fix — code is broken, tests fail, or security issue |
-| 🟡 | **MAJOR** | Should fix — significant quality or correctness issue |
-| 🔵 | **MINOR** | Nice to fix — style, naming, or minor improvement |
-| 💡 | **SUGGESTION** | Optional — best-practice recommendation |
+| Icon | Level          | Meaning                                                  |
+| ---- | -------------- | -------------------------------------------------------- |
+| 🔴   | **CRITICAL**   | Must fix — code is broken, tests fail, or security issue |
+| 🟡   | **MAJOR**      | Should fix — significant quality or correctness issue    |
+| 🔵   | **MINOR**      | Nice to fix — style, naming, or minor improvement        |
+| 💡   | **SUGGESTION** | Optional — best-practice recommendation                  |
 
 ### Sources
 
-| Source | Meaning |
-|--------|---------|
-| `tester` | Issue found by running pytest |
-| `reviewer` | Issue found by the AI Reviewer or pylint |
-| `validator` | Issue aggregated by the Validator Agent |
-| `human` | Feedback you typed at a checkpoint |
+| Source      | Meaning                                  |
+| ----------- | ---------------------------------------- |
+| `tester`    | Issue found by running pytest            |
+| `reviewer`  | Issue found by the AI Reviewer or pylint |
+| `validator` | Issue aggregated by the Validator Agent  |
+| `human`     | Feedback you typed at a checkpoint       |
 
 Long descriptions are truncated to 4 lines in the table to keep it readable.
 
@@ -254,6 +263,7 @@ If the AI Coder modifies code **outside the scope of the feedback**, you'll see 
 ```
 
 **What to do:**
+
 - If the changes look intentional and correct → **Approve**
 - If the AI changed things it shouldn't have → **Reject** with feedback like "Only fix the add() function, don't touch helper()"
 - If you want to revert the unwanted changes → **Edit** and paste the correct version
