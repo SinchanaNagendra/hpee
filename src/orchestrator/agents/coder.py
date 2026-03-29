@@ -1,4 +1,5 @@
-import re
+import json
+from pathlib import Path
 from typing import List
 
 from ..agents.base import BaseAgent
@@ -8,6 +9,18 @@ from ..llm.gemini_client import GeminiClient, LLMError
 
 
 class CoderAgent(BaseAgent):
+    CODE_RESPONSE_SCHEMA = {
+        "type": "object",
+        "properties": {
+            "filename": {"type": "string"},
+            "source_code": {"type": "string"},
+        },
+        "required": ["filename", "source_code"],
+        "additionalProperties": False,
+    }
+
+    PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
+
     def __init__(self):
         super().__init__(name="Coder Agent")
         self.llm = GeminiClient()
@@ -61,23 +74,7 @@ class CoderAgent(BaseAgent):
 
         # Build a numbered issue list for the prompt
         issue_list = self._format_feedback_for_prompt(feedback_items)
-
-        system_prompt = f"""You are a Senior Python Developer performing a **targeted code fix**.
-
-**CRITICAL RULES — READ CAREFULLY:**
-1. You will receive the current source code and a numbered list of issues.
-2. Fix ONLY the issues listed below. Do NOT change any code that is not mentioned.
-3. Preserve ALL existing:
-   - Function/class names and signatures that are NOT flagged.
-   - Docstrings and type hints that are NOT flagged.
-   - Import statements that are still needed.
-4. Do NOT add unit tests or `if __name__ == "__main__"` blocks.
-5. Do NOT import `unittest` or `pytest`.
-6. Output ONLY the complete fixed source file — no explanations, no markdown.
-
-**ISSUES TO FIX:**
-{issue_list}
-"""
+        system_prompt = self._load_prompt("coder_fix.txt", issue_list=issue_list)
         fixed_source_code = {}
 
         # Only re-process files mentioned in feedback; preserve the rest as-is
@@ -88,11 +85,17 @@ class CoderAgent(BaseAgent):
                 fixed_source_code[filename] = code
                 continue
 
-            user_prompt = f"Current Code ({filename}):\n```python\n{code}\n```"
-            fixed_code = self.llm.generate(system_prompt, user_prompt)
-
-            if "```python" in fixed_code:
-                fixed_code = fixed_code.split("```python")[1].split("```")[0].strip()
+            user_prompt = (
+                f"Target filename: {filename}\n"
+                f"Current code:\n{code}\n"
+                "Return JSON only."
+            )
+            raw_response = self.llm.generate(
+                system_prompt,
+                user_prompt,
+                response_schema=self.CODE_RESPONSE_SCHEMA,
+            )
+            _, fixed_code = self._parse_structured_response(raw_response, default_filename=filename)
             fixed_source_code[filename] = fixed_code
 
         # Snapshot BEFORE overwriting so we can diff later
@@ -125,29 +128,15 @@ class CoderAgent(BaseAgent):
     # ------------------------------------------------------------------
 
     def _generate_code(self, context: WorkflowContext) -> WorkflowContext:
-        system_prompt = """
-You are a Senior Python Software Engineer.
-Generate production-grade code.
-
-**STRICT QUALITY STANDARDS:**
-1. **PEP 8 Compliance:** Strictly follow PEP 8 naming (snake_case variables/functions).
-2. **Google Style Docstrings:**
-   - Summary line.
-   - Args section with types and descriptions.
-   - Returns section with type and description.
-   - Example section.
-3. **Type Hints:** Mandatory for all arguments and return values.
-4. **No Main Block:** Do not include if __name__ == "__main__".
-
-**Structure:**
-FILENAME: <filename>.py
-CODE:
-<code>
-"""
+        system_prompt = self._load_prompt("coder_generate.txt")
         user_prompt = f"Requirements: {context.requirements}"
-        raw_response = self.llm.generate(system_prompt, user_prompt)
+        raw_response = self.llm.generate(
+            system_prompt,
+            user_prompt,
+            response_schema=self.CODE_RESPONSE_SCHEMA,
+        )
 
-        filename, code = self._parse_response(raw_response)
+        filename, code = self._parse_structured_response(raw_response)
         context.source_code[filename] = code
         context.current_step = "CODE_GENERATED"
         context.success = True
@@ -159,13 +148,20 @@ CODE:
         for filename, code in context.source_code.items():
             print(f"[{self.name}] Validating {filename}...")
 
-            system_prompt = "You are a Code Auditor. Add type hints and docstrings. Output ONLY code."
-            user_prompt = f"Code:\n{code}"
-            improved_code = self.llm.generate(system_prompt, user_prompt)
-
-            if "```python" in improved_code:
-                improved_code = improved_code.split("```python")[1].split("```")[0].strip()
-
+            system_prompt = (
+                "You are a Code Auditor. Add type hints and docstrings. "
+                "Return JSON only with keys filename and source_code."
+            )
+            user_prompt = (
+                f"Target filename: {filename}\n"
+                f"Code:\n{code}"
+            )
+            raw_response = self.llm.generate(
+                system_prompt,
+                user_prompt,
+                response_schema=self.CODE_RESPONSE_SCHEMA,
+            )
+            _, improved_code = self._parse_structured_response(raw_response, default_filename=filename)
             new_source_code[filename] = improved_code
 
         context.source_code = new_source_code
@@ -179,13 +175,21 @@ CODE:
         for filename, code in context.source_code.items():
             print(f"[{self.name}] Completing {filename}...")
 
-            system_prompt = "Complete the skeleton. Add type hints and docstrings. Output ONLY code."
-            user_prompt = f"Skeleton:\n{code}\nRequirements: {context.requirements}"
-            completed_code = self.llm.generate(system_prompt, user_prompt)
-
-            if "```python" in completed_code:
-                completed_code = completed_code.split("```python")[1].split("```")[0].strip()
-
+            system_prompt = (
+                "Complete the skeleton. Add type hints and docstrings. "
+                "Return JSON only with keys filename and source_code."
+            )
+            user_prompt = (
+                f"Target filename: {filename}\n"
+                f"Skeleton:\n{code}\n"
+                f"Requirements: {context.requirements}"
+            )
+            raw_response = self.llm.generate(
+                system_prompt,
+                user_prompt,
+                response_schema=self.CODE_RESPONSE_SCHEMA,
+            )
+            _, completed_code = self._parse_structured_response(raw_response, default_filename=filename)
             new_source_code[filename] = completed_code
 
         context.source_code = new_source_code
@@ -221,19 +225,29 @@ CODE:
             filenames = set(context.source_code.keys())
         return filenames
 
-    def _parse_response(self, raw_response):
-        filename = "main.py"
-        code = raw_response
+    def _load_prompt(self, prompt_name: str, **kwargs) -> str:
+        prompt_path = self.PROMPTS_DIR / prompt_name
+        try:
+            content = prompt_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise LLMError(f"Prompt file unavailable: {prompt_path} ({exc})") from exc
+        return content.format(**kwargs) if kwargs else content
 
-        filename_match = re.search(r"FILENAME:\s*(.*\.py)", raw_response)
-        if filename_match:
-            filename = filename_match.group(1).strip()
+    @staticmethod
+    def _parse_structured_response(raw_response: str, default_filename: str = "main.py"):
+        try:
+            payload = json.loads(raw_response)
+        except json.JSONDecodeError as exc:
+            raise LLMError(f"Invalid JSON response from model: {exc}") from exc
 
-        code_match = re.search(r"CODE:\s*([\s\S]*)", raw_response)
-        if code_match:
-            code = code_match.group(1).strip()
+        filename = payload.get("filename")
+        source_code = payload.get("source_code")
 
-        if "```python" in code:
-            code = code.split("```python")[1].split("```")[0].strip()
+        if not isinstance(filename, str) or not filename.strip():
+            filename = default_filename
+        elif not filename.endswith(".py"):
+            filename = f"{filename}.py"
+        if not isinstance(source_code, str) or not source_code.strip():
+            raise LLMError("Model response missing non-empty 'source_code' string.")
 
-        return filename, code
+        return filename.strip(), source_code
