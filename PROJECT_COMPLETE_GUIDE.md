@@ -5,6 +5,7 @@
 This project is a Human-in-the-Loop (HITL) AI software pipeline for Python development.
 
 In simple words:
+
 - You give a coding instruction.
 - AI generates or improves code.
 - AI generates tests and runs them.
@@ -17,6 +18,7 @@ This is called orchestration because one central workflow coordinates multiple s
 ## 2. What You Have Built
 
 You built a multi-agent coding system with:
+
 - CLI interface with 3 modes: generate, validate, complete.
 - Central workflow engine with checkpoints and retries.
 - Structured feedback model shared across agents.
@@ -139,6 +141,7 @@ stateDiagram-v2
 ## 6. Project Structure and Responsibilities
 
 ## Root files
+
 - README.md: architecture + conceptual overview.
 - USER_GUIDE.md: user operations and checkpoint behavior.
 - sample.txt: example command usage.
@@ -149,6 +152,7 @@ stateDiagram-v2
 - pyproject.toml: package metadata and src-layout settings.
 
 ## Source package under src/orchestrator
+
 - main.py: Typer CLI entry points and mode dispatch.
 - config.py: loads env vars and validates GEMINI_API_KEY.
 - core/context.py: context dataclasses, history, feedback, retries, metrics.
@@ -165,54 +169,68 @@ stateDiagram-v2
 - cli/console.py: rich rendering, diffs, metrics table, and prompts.
 
 ## Tests under tests
+
 - test_coder_agent.py: manual-style coder isolation script.
 - test_pipeline.py: full pipeline smoke test with generated artifacts check.
 - test_system.py: broader system checks; one assertion is stale vs current coder error message text.
 
 ## Output directory
+
 - output/: generated source and tests from recent runs.
 - During a run, orchestrator clears and recreates output directory.
 
 ## 7. CLI Modes and Behavior
 
 ## Mode 1: generate
+
 Command pattern:
+
 - python -m orchestrator.main generate "your requirements"
 
 Behavior:
+
 - Builds prompt from free-text requirements.
 - Coder generates new file(s).
 - Full pipeline executes with checkpoints.
 
 ## Mode 2: validate
+
 Command pattern:
+
 - python -m orchestrator.main validate path_to_file.py
 
 Behavior:
+
 - Reads existing file content.
 - Sends through pipeline to improve quality.
 
 ## Mode 3: complete (hybrid)
+
 Command pattern:
+
 - python -m orchestrator.main complete skeleton.py "requirements"
 
 Behavior:
+
 - Reads skeleton/incomplete code.
 - Coder fills missing logic according to requirements.
 
 ## 8. Human-in-the-Loop Checkpoints
 
 ## Checkpoint 1: code review
+
 - Shows generated code or diff from previous iteration.
 - Optional guardrail warnings are shown.
 - Actions: approve, reject, edit.
 
 ## Checkpoint 2: test review
+
 - Shows tests pass/fail status and coverage.
 - Shows pytest output.
 - Actions: approve, reject, edit tests, skip.
 
 ## Checkpoint 3: final review
+
 - Shows metrics, review report, unresolved feedback table.
 - Actions: approve, reject, edit.
 
@@ -221,6 +239,7 @@ Human decisions are recorded in context.human_actions with stage, action, feedba
 ## 9. Feedback and Retry Model
 
 The system uses structured FeedbackItem objects:
+
 - source: human, reviewer, tester, validator.
 - severity: critical, major, minor, suggestion.
 - description: what is wrong.
@@ -229,6 +248,7 @@ The system uses structured FeedbackItem objects:
 - resolved: whether handled in later iteration.
 
 Retry policy:
+
 - max_retries = 3 in context.
 - Total attempts up to 4 (initial + 3 retries).
 - Rejections or validator failure push unresolved items back into coder fix loop.
@@ -238,11 +258,13 @@ Retry policy:
 Guardrails protect against noisy or dangerous fixes.
 
 ## Scope validation
+
 - Compares old vs new changed lines.
 - Checks whether changed regions are linked to feedback locations.
 - Warns when out-of-scope lines are modified.
 
 ## Preservation validation
+
 - AST-based check for accidental deletion of:
   - functions
   - classes
@@ -254,6 +276,7 @@ Warnings are informational for human review; they do not hard-block execution.
 ## 11. LLM Integration Design
 
 GeminiClient behavior:
+
 - Uses OpenAI client with Gemini base URL.
 - Reads model and key from config.
 - Applies text sanitization to remove control tokens.
@@ -261,6 +284,7 @@ GeminiClient behavior:
 - Raises LLMError for API failures.
 
 Prompt strategy by agent:
+
 - Coder: strict generation and targeted fix prompts with preservation rules.
 - Tester: asks for pytest tests, import correctness, and executable assertions.
 - Reviewer: asks for structured severity/location/problem outputs.
@@ -268,7 +292,8 @@ Prompt strategy by agent:
 ## 12. Testing and Quality Pipeline
 
 ## TesterAgent
-- Generates test file(s) as test_<source>.py.
+
+- Generates test file(s) as test\_<source>.py.
 - Executes pytest in output directory through PythonRunner.
 - Stores:
   - passed boolean
@@ -276,6 +301,7 @@ Prompt strategy by agent:
   - coverage percentage
 
 ## PythonRunner
+
 - Executes pytest with flags:
   - -v
   - --tb=short
@@ -285,6 +311,7 @@ Prompt strategy by agent:
 - Returns fallback coverage 100 only when tests passed and TOTAL not parseable.
 
 ## ReviewerAgent
+
 - Semantic LLM review report.
 - Runs pylint and parses diagnostics into FeedbackItems.
 - Updates metrics:
@@ -293,6 +320,7 @@ Prompt strategy by agent:
   - lines of code
 
 ## ValidatorAgent
+
 - Converts test failures into critical feedback.
 - Adds or refreshes validator/tester-origin feedback.
 - Sets context.success false when unresolved critical/major issues exist.
@@ -300,6 +328,7 @@ Prompt strategy by agent:
 ## 13. Metrics Collected
 
 The workflow records:
+
 - coder_time
 - tester_time
 - reviewer_time
@@ -316,6 +345,7 @@ Metrics are rendered in a Rich table during final review.
 ## 14. UI and Developer Experience
 
 Rich console features:
+
 - colorized syntax display
 - unified diffs across iterations
 - feedback table with severity coloring
@@ -328,26 +358,32 @@ This design enables transparency and human control while still using automation.
 ## 15. Your Working Examples in This Repository
 
 Sample commands in sample.txt:
+
 - python -m orchestrator.main generate "Create a function that calculates the area of a circle."
 - python -m orchestrator.main validate bad_code.py
 - python -m orchestrator.main complete skeleton.py "Multiply two numbers"
 
 Input examples:
+
 - bad_code.py contains a minimal add function.
 - skeleton.py contains multiply with pass.
 
 Recent generated output example:
+
 - output/todo_app.py and output/test_todo_app.py demonstrate full generate + test pipeline.
 
 ## 16. Important Issue You Hit and Why
 
 Issue seen:
+
 - pytest failed with unrecognized arguments --cov and --cov-report.
 
 Root cause:
+
 - coverage flags require pytest-cov plugin.
 
 What was done:
+
 - pytest-cov was added to dependencies.
 - requirements file was later frozen with pip freeze and now includes pytest-cov.
 
@@ -375,6 +411,7 @@ This is a key operational lesson: tool flags and installed plugins must stay ali
 ## 19. Suggested CI Direction
 
 If you productionize this project further:
+
 - Add non-interactive mode for CI pipelines.
 - Add deterministic unit tests with mocked Gemini responses.
 - Add linting and formatting checks in pre-commit.
@@ -393,6 +430,7 @@ If you productionize this project further:
 ## 21. Quick Mental Model for Beginners
 
 Think of this project as a software factory line:
+
 - Coder writes.
 - Tester checks behavior.
 - Reviewer checks quality.
