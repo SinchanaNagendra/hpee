@@ -4,8 +4,9 @@ import os
 class FileManager:
     @staticmethod
     def write_file(filename: str, content: str, directory: str = "output"):
-        os.makedirs(directory, exist_ok=True)
         path = os.path.join(directory, filename)
+        # Create all parent directories for nested file paths
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
         return path
