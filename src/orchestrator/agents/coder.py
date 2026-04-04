@@ -9,6 +9,7 @@ from ..llm.gemini_client import GeminiClient, LLMError
 
 
 class CoderAgent(BaseAgent):
+    # Schema for single file response (backward compatibility)
     CODE_RESPONSE_SCHEMA = {
         "type": "object",
         "properties": {
@@ -16,6 +17,27 @@ class CoderAgent(BaseAgent):
             "source_code": {"type": "string"},
         },
         "required": ["filename", "source_code"],
+        "additionalProperties": False,
+    }
+
+    # Schema for multiple files response
+    CODE_RESPONSE_SCHEMA_MULTI = {
+        "type": "object",
+        "properties": {
+            "files": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "filename": {"type": "string"},
+                        "source_code": {"type": "string"},
+                    },
+                    "required": ["filename", "source_code"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["files"],
         "additionalProperties": False,
     }
 
@@ -80,23 +102,55 @@ class CoderAgent(BaseAgent):
         # Only re-process files mentioned in feedback; preserve the rest as-is
         files_to_fix = self._files_needing_fix(context, feedback_items)
 
-        for filename, code in context.source_code.items():
-            if filename not in files_to_fix:
-                fixed_source_code[filename] = code
-                continue
-
+        # First, try to fix all files at once (multi-file approach)
+        try:
+            print(f"[{self.name}] Attempting multi-file fix for {len(files_to_fix)} file(s)...")
             user_prompt = (
-                f"Target filename: {filename}\n"
-                f"Current code:\n{code}\n"
-                "Return JSON only."
+                f"Files to fix: {', '.join(files_to_fix)}\n"
+                f"Current code:\n"
+                + "\n---\n".join(
+                    f"File: {fn}\n{context.source_code.get(fn, '')}"
+                    for fn in files_to_fix
+                )
+                + "\nReturn JSON only."
             )
             raw_response = self.llm.generate(
                 system_prompt,
                 user_prompt,
-                response_schema=self.CODE_RESPONSE_SCHEMA,
+                response_schema=self.CODE_RESPONSE_SCHEMA_MULTI,
             )
-            _, fixed_code = self._parse_structured_response(raw_response, default_filename=filename)
-            fixed_source_code[filename] = fixed_code
+            multi_files = self._parse_multi_file_response(raw_response)
+            fixed_source_code.update(multi_files)
+            print(f"[{self.name}] Multi-file fix successful for {len(multi_files)} file(s)")
+        except LLMError as e:
+            # Fallback to per-file single-file fixing
+            print(f"[{self.name}] Multi-file fix failed: {e}. Falling back to per-file fixing...")
+            for filename, code in context.source_code.items():
+                if filename not in files_to_fix:
+                    fixed_source_code[filename] = code
+                    continue
+
+                user_prompt = (
+                    f"Target filename: {filename}\n"
+                    f"Current code:\n{code}\n"
+                    "Return JSON only."
+                )
+                try:
+                    raw_response = self.llm.generate(
+                        system_prompt,
+                        user_prompt,
+                        response_schema=self.CODE_RESPONSE_SCHEMA,
+                    )
+                    _, fixed_code = self._parse_structured_response(raw_response, default_filename=filename)
+                    fixed_source_code[filename] = fixed_code
+                except LLMError as file_error:
+                    print(f"[{self.name}] Warning: Could not fix {filename}: {file_error}. Keeping original.")
+                    fixed_source_code[filename] = code
+
+        # Preserve files not in the fix list
+        for filename, code in context.source_code.items():
+            if filename not in fixed_source_code:
+                fixed_source_code[filename] = code
 
         # Snapshot BEFORE overwriting so we can diff later
         context.snapshot_code()
@@ -130,14 +184,30 @@ class CoderAgent(BaseAgent):
     def _generate_code(self, context: WorkflowContext) -> WorkflowContext:
         system_prompt = self._load_prompt("coder_generate.txt")
         user_prompt = f"Requirements: {context.requirements}"
-        raw_response = self.llm.generate(
-            system_prompt,
-            user_prompt,
-            response_schema=self.CODE_RESPONSE_SCHEMA,
-        )
+        
+        # Try multi-file generation first
+        try:
+            print(f"[{self.name}] Attempting multi-file generation...")
+            raw_response = self.llm.generate(
+                system_prompt,
+                user_prompt,
+                response_schema=self.CODE_RESPONSE_SCHEMA_MULTI,
+            )
+            files_dict = self._parse_multi_file_response(raw_response)
+            context.source_code.update(files_dict)
+            print(f"[{self.name}] Successfully generated {len(files_dict)} file(s): {list(files_dict.keys())}")
+        except LLMError as e:
+            # Fallback to single-file generation
+            print(f"[{self.name}] Multi-file generation failed: {e}. Falling back to single-file...")
+            raw_response = self.llm.generate(
+                system_prompt,
+                user_prompt,
+                response_schema=self.CODE_RESPONSE_SCHEMA,
+            )
+            filename, code = self._parse_structured_response(raw_response)
+            context.source_code[filename] = code
+            print(f"[{self.name}] Successfully generated single file: {filename}")
 
-        filename, code = self._parse_structured_response(raw_response)
-        context.source_code[filename] = code
         context.current_step = "CODE_GENERATED"
         context.success = True
         return context
@@ -156,16 +226,20 @@ class CoderAgent(BaseAgent):
                 f"Target filename: {filename}\n"
                 f"Code:\n{code}"
             )
-            raw_response = self.llm.generate(
-                system_prompt,
-                user_prompt,
-                response_schema=self.CODE_RESPONSE_SCHEMA,
-            )
-            _, improved_code = self._parse_structured_response(raw_response, default_filename=filename)
-            new_source_code[filename] = improved_code
+            try:
+                raw_response = self.llm.generate(
+                    system_prompt,
+                    user_prompt,
+                    response_schema=self.CODE_RESPONSE_SCHEMA,
+                )
+                _, improved_code = self._parse_structured_response(raw_response, default_filename=filename)
+                new_source_code[filename] = improved_code
+            except LLMError as e:
+                print(f"[{self.name}] Warning: Validation failed for {filename}: {e}. Keeping original.")
+                new_source_code[filename] = code
 
         context.source_code = new_source_code
-        context.current_step = "CODE_GENERATED"
+        context.current_step = "CODE_VALIDATED"
         context.success = True
         return context
 
@@ -184,13 +258,17 @@ class CoderAgent(BaseAgent):
                 f"Skeleton:\n{code}\n"
                 f"Requirements: {context.requirements}"
             )
-            raw_response = self.llm.generate(
-                system_prompt,
-                user_prompt,
-                response_schema=self.CODE_RESPONSE_SCHEMA,
-            )
-            _, completed_code = self._parse_structured_response(raw_response, default_filename=filename)
-            new_source_code[filename] = completed_code
+            try:
+                raw_response = self.llm.generate(
+                    system_prompt,
+                    user_prompt,
+                    response_schema=self.CODE_RESPONSE_SCHEMA,
+                )
+                _, completed_code = self._parse_structured_response(raw_response, default_filename=filename)
+                new_source_code[filename] = completed_code
+            except LLMError as e:
+                print(f"[{self.name}] Warning: Completion failed for {filename}: {e}. Keeping original.")
+                new_source_code[filename] = code
 
         context.source_code = new_source_code
         context.current_step = "CODE_GENERATED"
@@ -235,6 +313,7 @@ class CoderAgent(BaseAgent):
 
     @staticmethod
     def _parse_structured_response(raw_response: str, default_filename: str = "main.py"):
+        """Parse a single file response (backward compatible)."""
         try:
             payload = json.loads(raw_response)
         except json.JSONDecodeError as exc:
@@ -251,3 +330,35 @@ class CoderAgent(BaseAgent):
             raise LLMError("Model response missing non-empty 'source_code' string.")
 
         return filename.strip(), source_code
+
+    @staticmethod
+    def _parse_multi_file_response(raw_response: str) -> dict:
+        """Parse a multi-file response returning a dict of {filename: source_code}."""
+        try:
+            payload = json.loads(raw_response)
+        except json.JSONDecodeError as exc:
+            raise LLMError(f"Invalid JSON response from model: {exc}") from exc
+
+        if "files" not in payload or not isinstance(payload["files"], list):
+            raise LLMError("Model response missing 'files' array.")
+
+        files_dict = {}
+        for idx, file_obj in enumerate(payload["files"]):
+            filename = file_obj.get("filename", "").strip()
+            source_code = file_obj.get("source_code", "").strip()
+
+            if not filename:
+                raise LLMError(f"File #{idx + 1} missing or empty filename.")
+            if not source_code:
+                raise LLMError(f"File '{filename}' missing or empty source_code.")
+
+            # Ensure .py extension
+            if not filename.endswith(".py"):
+                filename = f"{filename}.py"
+
+            files_dict[filename] = source_code
+
+        if not files_dict:
+            raise LLMError("Model response provided no valid files.")
+
+        return files_dict

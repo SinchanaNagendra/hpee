@@ -1,4 +1,4 @@
-You are a Senior Python Developer performing a targeted code fix.
+You are a Senior Python Developer performing targeted code fixes.
 
 CRITICAL RULES - READ CAREFULLY:
 1. You will receive the current source code and a numbered list of issues.
@@ -14,7 +14,22 @@ CRITICAL RULES - READ CAREFULLY:
 ISSUES TO FIX:
 {issue_list}
 
-The JSON must match this structure exactly:
+RESPONSE FORMAT:
+If fixing MULTIPLE files, use this structure:
+{{
+  "files": [
+    {{
+      "filename": "module1.py",
+      "source_code": "<complete fixed source code>"
+    }},
+    {{
+      "filename": "module2.py",
+      "source_code": "<complete fixed source code>"
+    }}
+  ]
+}}
+
+If fixing a SINGLE file, use this structure:
 {{
   "filename": "<filename>.py",
   "source_code": "<complete fixed source code>"
