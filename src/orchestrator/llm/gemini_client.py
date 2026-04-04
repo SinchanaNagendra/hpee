@@ -1,6 +1,7 @@
 # src/orchestrator/llm/gemini_client.py
 import re
 import time
+from typing import Optional
 from openai import OpenAI, RateLimitError, APIError
 from orchestrator.config import settings
 
@@ -24,19 +25,39 @@ class GeminiClient:
         text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)
         return text
 
-    def generate(self, system_prompt: str, user_prompt: str, max_retries: int = 3) -> str:
+    def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_retries: int = 3,
+        response_schema: Optional[dict] = None,
+    ) -> str:
         retries = 0
         while retries < max_retries:
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
+                request_kwargs = {
+                    "model": self.model,
+                    "messages": [
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt}
                     ],
-                    temperature=0.3,
+                    "temperature": 0.3,
+                }
+                if response_schema is not None:
+                    request_kwargs["response_format"] = {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "coder_response",
+                            "schema": response_schema,
+                            "strict": True,
+                        },
+                    }
+
+                response = self.client.chat.completions.create(
+                    **request_kwargs,
                 )
-                return self._sanitize(response.choices[0].message.content)
+                content = response.choices[0].message.content or ""
+                return self._sanitize(content)
 
             except RateLimitError as e:
                 retries += 1
@@ -46,5 +67,7 @@ class GeminiClient:
                 
             except APIError as e:
                 raise LLMError(f"API Error: {str(e)}")
+            except Exception as e:
+                raise LLMError(f"Unexpected LLM error: {str(e)}") from e
         
         raise LLMError("Max retries reached. Please check your API quota.")
