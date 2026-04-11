@@ -74,7 +74,7 @@ def test_error_handling():
     result = agent.execute(context)
     
     assert not result.success, "Agent should have reported failure for invalid mode."
-    assert "not yet supported" in result.error_message, "Error message format incorrect."
+    assert "Unknown mode" in result.error_message, "Error message format incorrect."
     print("✅ Error Handling: PASS")
 
 if __name__ == "__main__":

@@ -1,16 +1,31 @@
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
+import time
+import uuid
 
 
 @dataclass
 class FeedbackItem:
     """A single structured feedback entry tied to a specific code location."""
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    run_id: str = ""
+    checkpoint: str = "CODE_REVIEW"
     source: str = "human"          # "human", "reviewer", "tester", "validator"
     severity: str = "major"        # "critical", "major", "minor", "suggestion"
+    category: str = "bug"          # "bug", "test", "style", "security", "docs"
     description: str = ""
     location: Optional[str] = None # e.g. "calculator.py:L15" or "add_numbers()"
+    file_path: Optional[str] = None
+    symbol: Optional[str] = None
+    location_start: Optional[int] = None
+    location_end: Optional[int] = None
     action: str = "fix"            # "fix", "keep", "rewrite"
     resolved: bool = False
+    status: str = "open"           # "open", "in_progress", "resolved", "wontfix"
+    author: str = "human"
+    created_at: float = field(default_factory=time.time)
+    resolved_at: Optional[float] = None
+    resolution_note: str = ""
 
 
 @dataclass
@@ -18,6 +33,12 @@ class WorkflowContext:
     # Inputs
     requirements: str = ""
     mode: str = "GENERATE"
+    run_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    run_root: str = ""
+    workspace_path: str = ""
+    artifacts_path: str = ""
+    metrics_path: str = ""
+    logs_path: str = ""
 
     # Pipeline stage tracking
     stage: str = "CODING"  # CODING, TESTING, REVIEWING, VALIDATING, COMPLETE, REJECTED
@@ -25,19 +46,23 @@ class WorkflowContext:
     # State
     current_step: str = "INIT"
 
+    # Project mode fields
+    project_name: str = ""
+    project_type: str = "library"     # "fastapi", "flask", "cli", "library", "script"
+    is_project_mode: bool = False
+    project_tree: str = ""
+
     # Artifacts
     source_code: Dict[str, str] = field(default_factory=dict)
-    test_results: Dict = field(default_factory=dict)
+    test_code: Dict[str, str] = field(default_factory=dict)
+    test_results: Dict[str, Any] = field(default_factory=dict)
     review_issues: List[str] = field(default_factory=list)
 
     # Code history — snapshots of source_code at each iteration for diffing/rollback
     code_history: List[Dict[str, str]] = field(default_factory=list)
 
-    # Structured HITL feedback (replaces feedback_message)
+    # Structured HITL feedback
     feedback_items: List[FeedbackItem] = field(default_factory=list)
-
-    # Legacy compat — kept so existing code doesn't break during transition
-    feedback_message: str = ""
 
     # Retry
     retry_count: int = 0
@@ -51,7 +76,11 @@ class WorkflowContext:
     error_message: Optional[str] = None
 
     # Runtime metrics (populated by workflow)
-    metrics: Dict = field(default_factory=dict)
+    metrics: Dict[str, Any] = field(default_factory=dict)
+    metrics_history: List[Dict[str, Any]] = field(default_factory=list)
+    artifacts: Dict[str, Any] = field(default_factory=dict)
+    quality_gates: Dict[str, Any] = field(default_factory=dict)
+    attempts_by_stage: Dict[str, int] = field(default_factory=dict)
 
     # Guardrail warnings for the current iteration
     guardrail_warnings: List[str] = field(default_factory=list)
@@ -67,11 +96,16 @@ class WorkflowContext:
 
     def unresolved_feedback(self) -> List[FeedbackItem]:
         """Return feedback items that haven't been resolved yet."""
-        return [f for f in self.feedback_items if not f.resolved]
+        return [f for f in self.feedback_items if not f.resolved and f.status != "wontfix"]
+
+    def mark_feedback_resolved(self, item: FeedbackItem, note: str = ""):
+        item.resolved = True
+        item.status = "resolved"
+        item.resolved_at = time.time()
+        item.resolution_note = note
 
     def add_human_action(self, stage: str, action: str, feedback: str = ""):
         """Record a human decision in the audit log."""
-        import time
         self.human_actions.append({
             "stage": stage,
             "action": action,

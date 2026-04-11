@@ -4,6 +4,7 @@ import re
 from typing import Dict, List
 
 from .context import FeedbackItem
+from ..config import settings
 
 
 def _group_line_ranges(line_numbers: List[int]) -> List[tuple]:
@@ -137,7 +138,7 @@ def check_preservation(old_code: str, new_code: str) -> Dict[str, List[str]]:
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     funcs.add(node.name)
                     if (node.body and isinstance(node.body[0], ast.Expr)
-                            and isinstance(node.body[0].value, (ast.Constant, ast.Str))):
+                            and isinstance(node.body[0].value, ast.Constant)):
                         docstring_funcs.add(node.name)
                 elif isinstance(node, ast.ClassDef):
                     classes.add(node.name)
@@ -178,3 +179,36 @@ def guardrail_check(
         warnings.append(f"Docstring for '{func}()' was removed")
 
     return warnings
+
+
+def check_forbidden_operations(new_code: str) -> List[str]:
+    patterns = {
+        "os.system": r"\bos\.system\(",
+        "subprocess_shell": r"\bsubprocess\.(run|Popen)\([^)]*shell\s*=\s*True",
+        "eval": r"\beval\(",
+        "exec": r"\bexec\(",
+        "pickle_loads": r"\bpickle\.(load|loads)\(",
+    }
+    violations = []
+    for name, pattern in patterns.items():
+        if re.search(pattern, new_code):
+            violations.append(f"Forbidden operation detected: {name}")
+    return violations
+
+
+def evaluate_guardrails(
+    old_code: str,
+    new_code: str,
+    feedback_items: List[FeedbackItem],
+    filename: str = "",
+) -> Dict[str, List[str]]:
+    warnings = guardrail_check(old_code, new_code, feedback_items, filename)
+    violations = check_forbidden_operations(new_code)
+    return {"warnings": warnings, "violations": violations}
+
+
+def should_block_guardrail(violations: List[str]) -> bool:
+    mode = getattr(settings, "GUARDRAIL_MODE", "hard_block")
+    if mode == "warn":
+        return False
+    return bool(violations)

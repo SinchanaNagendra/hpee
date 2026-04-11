@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cat requirements.txt)",
+      "Bash(cat pyproject.toml)",
+      "Bash(python -c \"from src.orchestrator.exceptions import OrchestratorError, LLMError, ConfigurationError; print\\('exceptions: OK'\\)\")",
+      "Bash(python -c \"import sys; sys.path.insert\\(0,'src'\\); from orchestrator.exceptions import OrchestratorError, LLMError, ConfigurationError; print\\('exceptions: OK'\\)\")",
+      "Bash(python -c \"import sys; sys.path.insert\\(0,'src'\\); from orchestrator.config import settings; print\\('config:', settings.PROJECT_NAME\\); from orchestrator.logging_config import logger; print\\('logging: OK'\\); from orchestrator.llm.base import BaseLLMClient; print\\('base_llm: OK'\\); from orchestrator.core.scaffold import ProjectScaffold, ProjectType; print\\('scaffold:', ProjectType.LIBRARY.value\\); from orchestrator.core.metrics import collect_file_metrics; print\\('metrics: OK'\\); from orchestrator.core.context import WorkflowContext, FeedbackItem; print\\('context: OK'\\); from orchestrator.tools.file_manager import FileManager; print\\('file_manager: OK'\\)\")",
+      "Bash(python -c \"import sys; sys.path.insert\\(0,'src'\\); from orchestrator.cli.console import select_file_interactive, display_project_tree, display_per_file_metrics; print\\('console: OK'\\); from orchestrator.agents.base import BaseAgent; print\\('base_agent: OK'\\)\")",
+      "Bash(python -c \"import sys; sys.path.insert\\(0,'src'\\); from orchestrator.agents.coder import CoderAgent; print\\('coder: OK'\\); from orchestrator.agents.tester import TesterAgent; print\\('tester: OK'\\); from orchestrator.agents.reviewer import ReviewerAgent; print\\('reviewer: OK'\\); from orchestrator.agents.validator import ValidatorAgent; print\\('validator: OK'\\)\")",
+      "Bash(python -c \"import sys; sys.path.insert\\(0,'src'\\); from orchestrator.core.workflow import WorkflowOrchestrator; print\\('workflow: OK'\\); from orchestrator.main import app; print\\('main: OK'\\)\")",
+      "Bash(python -c ':*)",
+      "Bash(python -m src.orchestrator.main --help)",
+      "Bash(rm -f bad_code.py skeleton.py sample.txt test_gemini_connection.py)",
+      "Bash(ls -la *.py *.txt *.md)",
+      "Bash(python -m pytest tests/ -v --tb=short)",
+      "Bash(python -m src.orchestrator.main project --help)",
+      "Bash(python:*)",
+      "WebSearch"
+    ]
+  }
+}

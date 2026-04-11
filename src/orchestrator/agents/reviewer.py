@@ -1,19 +1,28 @@
 import os
 import re
 import subprocess
+import json
+from pathlib import Path
+from typing import Optional
 
 from ..agents.base import BaseAgent
 from ..core.context import FeedbackItem, WorkflowContext
+from ..exceptions import LLMError
+from ..llm.base import BaseLLMClient
 from ..llm.gemini_client import GeminiClient
+from ..logging_config import logger
 
 
 class ReviewerAgent(BaseAgent):
-    def __init__(self):
+    PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
+
+    def __init__(self, llm: Optional[BaseLLMClient] = None):
         super().__init__(name="Reviewer Agent")
-        self.llm = GeminiClient()
+        self.llm = llm or GeminiClient()
+        self._prompt_cache: dict = {}
 
     def execute(self, context: WorkflowContext) -> WorkflowContext:
-        print(f"[{self.name}] Analyzing code...")
+        logger.info("%s analyzing code...", self.name)
 
         if not context.source_code:
             context.success = False
@@ -25,28 +34,23 @@ class ReviewerAgent(BaseAgent):
         review_feedback: list[FeedbackItem] = []
 
         for filename, code in context.source_code.items():
-            # 1. LLM Semantic Review → raw string + structured FeedbackItems
             report, items = self._review_code(filename, code)
             all_issues.append(report)
             review_feedback.extend(items)
 
-            # 2. Static Analysis (Pylint) → score + structured FeedbackItems
-            score, sec_count, pylint_items = self._run_pylint(filename)
+            score, sec_count, pylint_items = self._run_pylint(filename, context.workspace_path)
             total_score += score
             security_issues += sec_count
             review_feedback.extend(pylint_items)
 
         context.review_issues = all_issues
 
-        # Merge reviewer feedback into context (keep existing human items untouched)
-        # First, clear previous reviewer items that were resolved
         context.feedback_items = [
             f for f in context.feedback_items
             if f.source != "reviewer"
         ]
         context.feedback_items.extend(review_feedback)
 
-        # Calculate Average Pylint Score
         avg_score = total_score / len(context.source_code) if context.source_code else 0
 
         context.metrics['pylint_score'] = avg_score
@@ -57,12 +61,12 @@ class ReviewerAgent(BaseAgent):
         return context
 
     # ------------------------------------------------------------------
-    # Pylint analysis → returns (score, sec_count, List[FeedbackItem])
+    # Pylint analysis
     # ------------------------------------------------------------------
 
-    def _run_pylint(self, filename):
+    def _run_pylint(self, filename, workspace_path: str):
         try:
-            file_path = os.path.join("output", filename)
+            file_path = os.path.join(workspace_path, filename)
 
             result = subprocess.run(
                 ["pylint", file_path, "--output-format=text", "--disable=C0114"],
@@ -73,7 +77,6 @@ class ReviewerAgent(BaseAgent):
 
             output = result.stdout + result.stderr
 
-            # Parse Score (e.g., "rated at 9.50/10")
             score = 0.0
             score_match = re.search(r"rated at ([\d\.]+)", output)
             if score_match:
@@ -81,9 +84,7 @@ class ReviewerAgent(BaseAgent):
             else:
                 score = 8.0
 
-            # Parse individual pylint messages into FeedbackItems
             items: list[FeedbackItem] = []
-            # Pylint output lines like: filename.py:12:0: E0001: ...
             for match in re.finditer(
                 r"^.*?:(\d+):\d+:\s*([CRWEF]\d+):\s*(.+?)(?:\s*\(.*\))?\s*$",
                 output,
@@ -93,7 +94,6 @@ class ReviewerAgent(BaseAgent):
                 code = match.group(2)
                 message = match.group(3).strip()
 
-                # Map pylint severity codes
                 if code.startswith("E") or code.startswith("F"):
                     severity = "critical"
                 elif code.startswith("W"):
@@ -116,74 +116,57 @@ class ReviewerAgent(BaseAgent):
             return score, sec_count, items
 
         except Exception as e:
-            print(f"Pylint error: {e}")
+            logger.warning("Pylint error for %s: %s", filename, e)
             return 8.0, 0, []
 
     # ------------------------------------------------------------------
-    # LLM semantic review → returns (raw_report, List[FeedbackItem])
+    # LLM semantic review
     # ------------------------------------------------------------------
 
     def _review_code(self, filename: str, code: str) -> tuple:
-        system_prompt = """
-You are a Strict Code Reviewer.
-Analyze the code for **Production Standards**:
-
-1. **PEP 8:** Naming conventions, spacing.
-2. **Docstrings:** Must follow Google Style format.
-   - Summary line.
-   - Args: section.
-   - Returns: section.
-3. **Type Hints:** Mandatory.
-4. **Logic:** Bugs or inefficiencies.
-
-**OUTPUT FORMAT:**
-If issues found:
-[SEVERITY]: <MAJOR/CRITICAL>
-[LOCATION]: <Line number or Function>
-[PROBLEM]: <Description>
-
-If perfect: "No issues found."
-"""
+        system_prompt = self._load_prompt("reviewer_analyze.txt")
         user_prompt = f"File: {filename}\nCode:\n```python\n{code}\n```"
         raw_report = self.llm.generate(system_prompt, user_prompt)
 
-        # Parse the structured markers into FeedbackItems
         items = self._parse_review_to_feedback(raw_report, filename)
         return raw_report, items
+
+    def _load_prompt(self, prompt_name: str) -> str:
+        if prompt_name not in self._prompt_cache:
+            prompt_path = self.PROMPTS_DIR / prompt_name
+            try:
+                self._prompt_cache[prompt_name] = prompt_path.read_text(encoding="utf-8")
+            except OSError:
+                return "You are a strict code reviewer. Return JSON with an issues array."
+        return self._prompt_cache[prompt_name]
 
     @staticmethod
     def _parse_review_to_feedback(report: str, filename: str) -> list:
         """Parse LLM review output into FeedbackItem objects."""
         items: list[FeedbackItem] = []
 
-        if "no issues found" in report.lower():
-            return items
+        try:
+            payload = json.loads(report)
+            raw_issues = payload.get("issues", [])
+        except json.JSONDecodeError:
+            raw_issues = []
 
-        # Split by [SEVERITY] markers
-        blocks = re.split(r"(?=\[SEVERITY\])", report)
-        for block in blocks:
-            block = block.strip()
-            if not block:
+        for issue in raw_issues:
+            severity = issue.get("severity", "major").lower()
+            description = issue.get("problem", "").strip()
+            location_raw = issue.get("location", "").strip()
+            if not description:
                 continue
-
-            severity_match = re.search(r"\[SEVERITY\]:\s*(MAJOR|CRITICAL|MINOR|SUGGESTION)", block, re.IGNORECASE)
-            location_match = re.search(r"\[LOCATION\]:\s*(.+)", block)
-            problem_match = re.search(r"\[PROBLEM\]:\s*(.+)", block)
-
-            if not problem_match:
-                continue
-
-            severity = severity_match.group(1).lower() if severity_match else "major"
-            location_raw = location_match.group(1).strip() if location_match else ""
             location = f"{filename}:{location_raw}" if location_raw else filename
-            description = problem_match.group(1).strip()
-
             items.append(FeedbackItem(
                 source="reviewer",
                 severity=severity,
+                category=issue.get("category", "style"),
                 description=description,
                 location=location,
+                file_path=filename,
                 action="fix",
+                author="reviewer",
             ))
 
         return items

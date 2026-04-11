@@ -1,7 +1,1 @@
-python -m orchestrator.main generate "Create a function that calculates the area of a circle."
-
-python -m orchestrator.main validate bad_code.py
-
-hybrid
-python -m orchestrator.main complete skeleton.py "Multiply two numbers"
-
+> python -m src.orchestrator.main project "Build a TODO application with add, delete, mark complete, and list tasks. Store tasks in memory with a list. Include a simple CLI menu interface." --name todo_app --type cli --output-dir output

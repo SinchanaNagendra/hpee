@@ -9,6 +9,7 @@ CRITICAL RULES - READ CAREFULLY:
    - Import statements that are still needed.
 4. Do NOT add unit tests or if __name__ == "__main__" blocks.
 5. Do NOT import unittest or pytest.
+6. Do NOT introduce forbidden operations: eval, exec, os.system, subprocess shell=True, pickle.load(s).
 6. Output valid JSON only. No explanations and no markdown.
 
 ISSUES TO FIX:
@@ -16,6 +17,11 @@ ISSUES TO FIX:
 
 The JSON must match this structure exactly:
 {{
-  "filename": "<filename>.py",
-  "source_code": "<complete fixed source code>"
+  "summary": "<what you fixed>",
+  "files": [
+    {{
+      "path": "<relative/path/to/file.py>",
+      "source_code": "<complete fixed source code>"
+    }}
+  ]
 }}

@@ -1,41 +1,58 @@
 import json
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Optional
 
 from ..agents.base import BaseAgent
 from ..core.context import FeedbackItem, WorkflowContext
-from ..core.guardrails import guardrail_check
-from ..llm.gemini_client import GeminiClient, LLMError
+from ..core.guardrails import evaluate_guardrails, should_block_guardrail
+from ..exceptions import LLMError, LLMResponseParseError, GuardrailViolation
+from ..llm.base import BaseLLMClient
+from ..llm.gemini_client import GeminiClient
+from ..logging_config import logger
 
 
 class CoderAgent(BaseAgent):
     CODE_RESPONSE_SCHEMA = {
         "type": "object",
         "properties": {
-            "filename": {"type": "string"},
-            "source_code": {"type": "string"},
+            "files": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "source_code": {"type": "string"},
+                    },
+                    "required": ["path", "source_code"],
+                    "additionalProperties": False,
+                },
+            },
+            "summary": {"type": "string"},
         },
-        "required": ["filename", "source_code"],
+        "required": ["files"],
         "additionalProperties": False,
     }
 
     PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 
-    def __init__(self):
+    def __init__(self, llm: Optional[BaseLLMClient] = None):
         super().__init__(name="Coder Agent")
-        self.llm = GeminiClient()
+        self.llm = llm or GeminiClient()
+        self._prompt_cache: Dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     def execute(self, context: WorkflowContext) -> WorkflowContext:
-        print(f"[{self.name}] Starting in {context.mode} mode...")
+        logger.info("%s starting in %s mode...", self.name, context.mode)
 
         try:
             unresolved = context.unresolved_feedback()
             if unresolved:
                 return self._fix_code(context, unresolved)
+            elif context.is_project_mode:
+                return self._generate_project(context)
             elif context.mode == "GENERATE":
                 return self._generate_code(context)
             elif context.mode == "VALIDATE":
@@ -56,7 +73,6 @@ class CoderAgent(BaseAgent):
         """Directly replace code with a human-provided version (no LLM call)."""
         context.snapshot_code()
         context.source_code[filename] = new_code
-        # Mark all feedback that references this file as resolved
         for item in context.feedback_items:
             if not item.location or filename in item.location:
                 item.resolved = True
@@ -66,18 +82,39 @@ class CoderAgent(BaseAgent):
         return context
 
     # ------------------------------------------------------------------
-    # Structured fix  (Phase 2 — Step 4 & 5)
+    # Project generation (full project scaffold)
+    # ------------------------------------------------------------------
+
+    def _generate_project(self, context: WorkflowContext) -> WorkflowContext:
+        """Generate a full project scaffold with multiple interconnected files."""
+        logger.info("%s generating full project: %s", self.name, context.project_name)
+        system_prompt = self._load_prompt("project_generate.txt",
+                                          project_name=context.project_name,
+                                          project_type=context.project_type,
+                                          requirements=context.requirements)
+        user_prompt = (
+            f"Project Name: {context.project_name}\n"
+            f"Project Type: {context.project_type}\n"
+            f"Requirements: {context.requirements}\n"
+            "Create a complete project with proper package structure, "
+            "interconnected modules, tests, and configuration files."
+        )
+        context.source_code = self._llm_code_request(system_prompt, user_prompt)
+        context.current_step = "PROJECT_GENERATED"
+        context.success = True
+        return context
+
+    # ------------------------------------------------------------------
+    # Structured fix
     # ------------------------------------------------------------------
 
     def _fix_code(self, context: WorkflowContext, feedback_items: List[FeedbackItem]) -> WorkflowContext:
-        print(f"[{self.name}] Fixing code based on {len(feedback_items)} feedback items...")
+        logger.info("%s fixing code based on %d feedback items...", self.name, len(feedback_items))
 
-        # Build a numbered issue list for the prompt
         issue_list = self._format_feedback_for_prompt(feedback_items)
         system_prompt = self._load_prompt("coder_fix.txt", issue_list=issue_list)
-        fixed_source_code = {}
+        fixed_source_code: Dict[str, str] = {}
 
-        # Only re-process files mentioned in feedback; preserve the rest as-is
         files_to_fix = self._files_needing_fix(context, feedback_items)
 
         for filename, code in context.source_code.items():
@@ -90,64 +127,53 @@ class CoderAgent(BaseAgent):
                 f"Current code:\n{code}\n"
                 "Return JSON only."
             )
-            raw_response = self.llm.generate(
-                system_prompt,
-                user_prompt,
-                response_schema=self.CODE_RESPONSE_SCHEMA,
-            )
-            _, fixed_code = self._parse_structured_response(raw_response, default_filename=filename)
+            parsed = self._llm_code_request(system_prompt, user_prompt, default_filename=filename)
+            fixed_code = parsed.get(filename) or parsed.get(next(iter(parsed)))
             fixed_source_code[filename] = fixed_code
 
-        # Snapshot BEFORE overwriting so we can diff later
         context.snapshot_code()
         previous = context.previous_code()
 
         context.source_code = fixed_source_code
 
-        # Run guardrail checks on each changed file
         context.guardrail_warnings = []
         if previous:
             for filename in files_to_fix:
                 old = previous.get(filename, "")
                 new = fixed_source_code.get(filename, "")
                 if old and new:
-                    warnings = guardrail_check(old, new, feedback_items, filename)
-                    context.guardrail_warnings.extend(warnings)
+                    result = evaluate_guardrails(old, new, feedback_items, filename)
+                    context.guardrail_warnings.extend(result["warnings"])
+                    context.guardrail_warnings.extend(result["violations"])
+                    if should_block_guardrail(result["violations"]):
+                        context.success = False
+                        context.error_message = f"Guardrail blocked unsafe fix in {filename}"
+                        return context
 
-        # Mark feedback items as resolved
         for item in feedback_items:
-            item.resolved = True
+            context.mark_feedback_resolved(item, note="Applied by coder agent")
 
-        context.feedback_message = ""
         context.current_step = "CODE_FIXED"
         context.success = True
         return context
 
     # ------------------------------------------------------------------
-    # Generation modes (unchanged logic, minor cleanup)
+    # Single-file generation modes
     # ------------------------------------------------------------------
 
     def _generate_code(self, context: WorkflowContext) -> WorkflowContext:
         system_prompt = self._load_prompt("coder_generate.txt")
         user_prompt = f"Requirements: {context.requirements}"
-        raw_response = self.llm.generate(
-            system_prompt,
-            user_prompt,
-            response_schema=self.CODE_RESPONSE_SCHEMA,
-        )
-
-        filename, code = self._parse_structured_response(raw_response)
-        context.source_code[filename] = code
+        context.source_code = self._llm_code_request(system_prompt, user_prompt)
         context.current_step = "CODE_GENERATED"
         context.success = True
         return context
 
     def _validate_code(self, context: WorkflowContext) -> WorkflowContext:
-        new_source_code = {}
+        new_source_code: Dict[str, str] = {}
 
         for filename, code in context.source_code.items():
-            print(f"[{self.name}] Validating {filename}...")
-
+            logger.info("%s validating %s...", self.name, filename)
             system_prompt = (
                 "You are a Code Auditor. Add type hints and docstrings. "
                 "Return JSON only with keys filename and source_code."
@@ -156,12 +182,8 @@ class CoderAgent(BaseAgent):
                 f"Target filename: {filename}\n"
                 f"Code:\n{code}"
             )
-            raw_response = self.llm.generate(
-                system_prompt,
-                user_prompt,
-                response_schema=self.CODE_RESPONSE_SCHEMA,
-            )
-            _, improved_code = self._parse_structured_response(raw_response, default_filename=filename)
+            parsed = self._llm_code_request(system_prompt, user_prompt, default_filename=filename)
+            improved_code = parsed.get(filename) or parsed.get(next(iter(parsed)))
             new_source_code[filename] = improved_code
 
         context.source_code = new_source_code
@@ -170,11 +192,10 @@ class CoderAgent(BaseAgent):
         return context
 
     def _hybrid_code(self, context: WorkflowContext) -> WorkflowContext:
-        new_source_code = {}
+        new_source_code: Dict[str, str] = {}
 
         for filename, code in context.source_code.items():
-            print(f"[{self.name}] Completing {filename}...")
-
+            logger.info("%s completing %s...", self.name, filename)
             system_prompt = (
                 "Complete the skeleton. Add type hints and docstrings. "
                 "Return JSON only with keys filename and source_code."
@@ -184,12 +205,8 @@ class CoderAgent(BaseAgent):
                 f"Skeleton:\n{code}\n"
                 f"Requirements: {context.requirements}"
             )
-            raw_response = self.llm.generate(
-                system_prompt,
-                user_prompt,
-                response_schema=self.CODE_RESPONSE_SCHEMA,
-            )
-            _, completed_code = self._parse_structured_response(raw_response, default_filename=filename)
+            parsed = self._llm_code_request(system_prompt, user_prompt, default_filename=filename)
+            completed_code = parsed.get(filename) or parsed.get(next(iter(parsed)))
             new_source_code[filename] = completed_code
 
         context.source_code = new_source_code
@@ -198,7 +215,25 @@ class CoderAgent(BaseAgent):
         return context
 
     # ------------------------------------------------------------------
-    # Helpers
+    # Shared LLM call + parse helper
+    # ------------------------------------------------------------------
+
+    def _llm_code_request(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        default_filename: str = "main.py",
+    ) -> Dict[str, str]:
+        """Single method that handles LLM call + parse for all generation modes."""
+        raw_response = self.llm.generate(
+            system_prompt,
+            user_prompt,
+            response_schema=self.CODE_RESPONSE_SCHEMA,
+        )
+        return self._parse_structured_response(raw_response, default_filename)
+
+    # ------------------------------------------------------------------
+    # Other helpers
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -213,41 +248,51 @@ class CoderAgent(BaseAgent):
     @staticmethod
     def _files_needing_fix(context: WorkflowContext, items: List[FeedbackItem]) -> set:
         """Determine which files are referenced by feedback items."""
-        filenames = set()
+        filenames: set = set()
         for item in items:
             if item.location:
                 for fn in context.source_code:
                     if fn in item.location:
                         filenames.add(fn)
                         break
-        # If no file could be matched, fix all files (safe fallback)
         if not filenames:
             filenames = set(context.source_code.keys())
         return filenames
 
     def _load_prompt(self, prompt_name: str, **kwargs) -> str:
-        prompt_path = self.PROMPTS_DIR / prompt_name
-        try:
-            content = prompt_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise LLMError(f"Prompt file unavailable: {prompt_path} ({exc})") from exc
+        if prompt_name not in self._prompt_cache:
+            prompt_path = self.PROMPTS_DIR / prompt_name
+            try:
+                self._prompt_cache[prompt_name] = prompt_path.read_text(encoding="utf-8")
+            except OSError as exc:
+                raise LLMError(f"Prompt file unavailable: {prompt_path} ({exc})") from exc
+        content = self._prompt_cache[prompt_name]
         return content.format(**kwargs) if kwargs else content
 
     @staticmethod
-    def _parse_structured_response(raw_response: str, default_filename: str = "main.py"):
+    def _parse_structured_response(raw_response: str, default_filename: str = "main.py") -> Dict[str, str]:
         try:
             payload = json.loads(raw_response)
         except json.JSONDecodeError as exc:
-            raise LLMError(f"Invalid JSON response from model: {exc}") from exc
+            raise LLMResponseParseError(f"Invalid JSON response from model: {exc}") from exc
 
-        filename = payload.get("filename")
-        source_code = payload.get("source_code")
+        files = payload.get("files")
+        if not isinstance(files, list) or not files:
+            filename = payload.get("filename", default_filename)
+            source_code = payload.get("source_code", "")
+            if not isinstance(source_code, str) or not source_code.strip():
+                raise LLMResponseParseError("Model response missing non-empty source code.")
+            return {str(filename).strip(): source_code}
 
-        if not isinstance(filename, str) or not filename.strip():
-            filename = default_filename
-        elif not filename.endswith(".py"):
-            filename = f"{filename}.py"
-        if not isinstance(source_code, str) or not source_code.strip():
-            raise LLMError("Model response missing non-empty 'source_code' string.")
+        parsed: Dict[str, str] = {}
+        for item in files:
+            path = item.get("path", default_filename)
+            source_code = item.get("source_code", "")
+            if not isinstance(path, str) or not path.strip():
+                path = default_filename
+            if isinstance(source_code, str) and source_code.strip():
+                parsed[path.strip()] = source_code
 
-        return filename.strip(), source_code
+        if not parsed:
+            raise LLMResponseParseError("Model response contained no valid files.")
+        return parsed

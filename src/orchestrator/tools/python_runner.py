@@ -16,6 +16,8 @@ except ImportError:  # pragma: no cover - environment-dependent
     class NotFound(Exception):
         pass
 
+from ..logging_config import logger
+
 
 class PythonRunner:
     PYTEST_TIMEOUT_SECONDS = 60
@@ -24,35 +26,55 @@ class PythonRunner:
 
     @staticmethod
     def run_pytest(directory: str):
+        start = time.time()
+        execution_mode = "unknown"
         try:
             if not os.path.exists(directory):
-                return False, f"Directory {directory} does not exist.", 0.0
+                return PythonRunner._build_result(False, f"Directory {directory} does not exist.", 0.0, 0.0, execution_mode, start)
 
             abs_directory = os.path.abspath(directory)
 
             if docker is None:
-                print("[PythonRunner] EXECUTION_MODE=LOCAL_NO_DOCKER_SDK")
-                print("[PythonRunner] Docker SDK not installed. Falling back to local pytest.")
+                logger.info("execution_mode=local_no_docker_sdk — Docker SDK not installed, falling back to local pytest")
+                execution_mode = "local_no_docker_sdk"
                 fallback_result = PythonRunner._run_pytest_locally(abs_directory)
                 fallback_output = (
                     "Docker SDK not installed, falling back to local pytest.\n\n"
                     f"{fallback_result[1]}"
                 )
-                return fallback_result[0], fallback_output, fallback_result[2]
+                return PythonRunner._build_result(
+                    fallback_result[0], fallback_output, fallback_result[2], 0.0, execution_mode, start
+                )
 
             try:
-                print("[PythonRunner] EXECUTION_MODE=DOCKER_CONTAINER")
-                print(f"[PythonRunner] Running tests in Docker container ({PythonRunner.CONTAINER_IMAGE})")
-                return PythonRunner._run_pytest_in_container(abs_directory)
+                logger.info("execution_mode=docker_container — running tests in Docker (%s)", PythonRunner.CONTAINER_IMAGE)
+                execution_mode = "docker_container"
+                success, output, coverage = PythonRunner._run_pytest_in_container(abs_directory)
+                return PythonRunner._build_result(success, output, coverage, 0.0, execution_mode, start)
             except DockerException as e:
-                print("[PythonRunner] EXECUTION_MODE=LOCAL_FALLBACK_DOCKER_ERROR")
-                print(f"[PythonRunner] Docker unavailable ({e}). Falling back to local pytest.")
+                logger.warning("Docker unavailable (%s). Falling back to local pytest.", e)
+                execution_mode = "local_fallback_docker_error"
                 fallback_result = PythonRunner._run_pytest_locally(abs_directory)
                 fallback_output = f"Docker unavailable, falling back to local pytest. Reason: {e}\n\n{fallback_result[1]}"
-                return fallback_result[0], fallback_output, fallback_result[2]
+                return PythonRunner._build_result(
+                    fallback_result[0], fallback_output, fallback_result[2], 0.0, execution_mode, start
+                )
 
         except Exception as e:
-            return False, f"Error running tests: {str(e)}", 0.0
+            logger.error("Error running tests: %s", e)
+            return PythonRunner._build_result(False, f"Error running tests: {str(e)}", 0.0, 0.0, execution_mode, start)
+
+    @staticmethod
+    def _build_result(passed: bool, output: str, coverage_line: float, coverage_branch: float, execution_mode: str, start: float) -> dict:
+        return {
+            "passed": passed,
+            "output": output,
+            "coverage": coverage_line,
+            "coverage_line": coverage_line,
+            "coverage_branch": coverage_branch,
+            "execution_mode": execution_mode,
+            "duration_seconds": round(time.time() - start, 3),
+        }
 
     @staticmethod
     def _run_pytest_in_container(abs_directory: str):
@@ -79,15 +101,14 @@ class PythonRunner:
                 stdout=True,
             )
 
-            print(f"[PythonRunner] Container started: {container.short_id}")
-            print(f"[PythonRunner] Mounted host path: {abs_directory} -> /workspace")
+            logger.info("Container started: %s, mounted %s -> /workspace", container.short_id, abs_directory)
 
             start_time = time.time()
             output_lines = []
             for raw_line in container.logs(stream=True, stdout=True, stderr=True, follow=True):
                 elapsed = time.time() - start_time
                 if elapsed > PythonRunner.PYTEST_TIMEOUT_SECONDS:
-                    print("[PythonRunner] Docker test run timed out. Killing container...")
+                    logger.warning("Docker test run timed out. Killing container...")
                     container.kill()
                     return False, "Test execution timed out.", 0.0
 
@@ -95,13 +116,13 @@ class PythonRunner:
                 if decoded:
                     output_lines.append(decoded)
                     for line in decoded.rstrip().splitlines():
-                        print(f"[Docker][pytest] {line}")
+                        logger.debug("[docker][pytest] %s", line)
 
             result = container.wait(timeout=5)
             output = "".join(output_lines)
             success = result.get("StatusCode", 1) == 0
             coverage = PythonRunner._extract_coverage(output, success)
-            print(f"[PythonRunner] Docker test run completed. status={result.get('StatusCode', 1)} coverage={coverage}%")
+            logger.info("Docker test run completed. status=%s coverage=%s%%", result.get("StatusCode", 1), coverage)
             return success, output, coverage
 
         except Exception as e:
@@ -117,14 +138,14 @@ class PythonRunner:
         finally:
             if container is not None:
                 try:
-                    print(f"[PythonRunner] Removing container: {container.short_id}")
+                    logger.debug("Removing container: %s", container.short_id)
                     container.remove(force=True)
                 except (DockerException, NotFound):
                     pass
 
     @staticmethod
     def _run_pytest_locally(abs_directory: str):
-        print(f"[PythonRunner] Running local pytest in: {abs_directory}")
+        logger.info("Running local pytest in: %s", abs_directory)
         command = [
             "pytest",
             abs_directory,
@@ -164,7 +185,7 @@ class PythonRunner:
     def _ensure_pytest_image(client) -> bool:
         try:
             client.images.get(PythonRunner.CONTAINER_IMAGE)
-            print(f"[PythonRunner] Using existing Docker image: {PythonRunner.CONTAINER_IMAGE}")
+            logger.debug("Using existing Docker image: %s", PythonRunner.CONTAINER_IMAGE)
             return True
         except Exception:
             pass
@@ -173,13 +194,10 @@ class PythonRunner:
         dockerfile_path = repo_root / PythonRunner.DOCKERFILE_RELATIVE_PATH
 
         if not dockerfile_path.exists():
-            print(f"[PythonRunner] Dockerfile not found: {dockerfile_path}")
+            logger.warning("Dockerfile not found: %s", dockerfile_path)
             return False
 
-        print(
-            "[PythonRunner] Pytest Docker image not found. "
-            f"Building {PythonRunner.CONTAINER_IMAGE} from {dockerfile_path}..."
-        )
+        logger.info("Building Docker image %s from %s...", PythonRunner.CONTAINER_IMAGE, dockerfile_path)
         try:
             _, build_logs = client.images.build(
                 path=str(repo_root),
@@ -190,9 +208,9 @@ class PythonRunner:
             for entry in build_logs:
                 if "stream" in entry:
                     for line in entry["stream"].rstrip().splitlines():
-                        print(f"[Docker][build] {line}")
-            print(f"[PythonRunner] Built Docker image: {PythonRunner.CONTAINER_IMAGE}")
+                        logger.debug("[docker][build] %s", line)
+            logger.info("Built Docker image: %s", PythonRunner.CONTAINER_IMAGE)
             return True
         except Exception as exc:
-            print(f"[PythonRunner] Failed to build Docker image: {exc}")
+            logger.error("Failed to build Docker image: %s", exc)
             return False

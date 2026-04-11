@@ -115,7 +115,7 @@ The pipeline runs in a loop with **3 human checkpoints** and up to **4 attempts*
    ✅ DONE  or  ♻️ Loop back to Coder Agent
 ```
 
-If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent with your feedback attached as structured items. If you **approve** at Checkpoint 3, the code is saved to `output/` and marked ready to merge.
+If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent with your feedback attached as structured items. If you **approve** at Checkpoint 3, outputs are saved in a run-specific workspace at `output/runs/<run_id>/workspace/` with metrics and artifacts alongside it.
 
 ---
 
@@ -148,7 +148,7 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 
 **What you see:**
 
-- Pass/fail status and coverage percentage
+- Pass/fail status and line coverage percentage
 - Full pytest output in a bordered panel
 
 **Actions:**
@@ -168,7 +168,7 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 
 **What you see:**
 
-- **Metrics table** — execution time, lines of code, coverage, pylint score, security issues
+- **Metrics table** — execution time, lines of code, line/branch coverage, pylint score, security issues
 - **Test failure details** (if tests failed)
 - **Code review report** from the Reviewer Agent
 - **Feedback items table** — all unresolved issues with severity and source
@@ -177,7 +177,7 @@ If you **reject** at any checkpoint, the pipeline loops back to the Coder Agent 
 
 | Key | Action      | When to use                                                    |
 | --- | ----------- | -------------------------------------------------------------- |
-| `a` | **Approve** | Everything looks good — save to `output/` and finish           |
+| `a` | **Approve** | Everything looks good — persist run artifacts and finish        |
 | `r` | **Reject**  | Not ready — provide feedback and loop back for another attempt |
 | `e` | **Edit**    | Make a final manual fix before saving                          |
 
@@ -288,6 +288,6 @@ If the AI Coder modifies code **outside the scope of the feedback**, you'll see 
 
 8. **Check the metrics table** at Checkpoint 3 — if pylint score is below 8 or coverage below 80%, consider rejecting.
 
-9. **Output files** are saved in the `output/` directory. The final approved code and test files are both there.
+9. **Output files** are run-scoped under `output/runs/<run_id>/workspace/`. Metrics are in `output/runs/<run_id>/metrics/metrics.json`, and review/feedback artifacts are in `output/runs/<run_id>/artifacts/`.
 
 10. **Max retries is 3.** After 4 total attempts (1 initial + 3 retries) the pipeline stops. If you're stuck, try rephrasing your requirements or using `[e]dit` to provide a starting point.

@@ -1,16 +1,18 @@
 import os
-import shutil
 import time
 
 from rich.panel import Panel
 from rich.syntax import Syntax
 
-from .context import FeedbackItem, WorkflowContext
+from .context import WorkflowContext, FeedbackItem
+from .metrics import collect_file_metrics, metrics_to_per_file_list
 from ..agents.coder import CoderAgent
 from ..agents.tester import TesterAgent
 from ..agents.reviewer import ReviewerAgent
 from ..agents.validator import ValidatorAgent
 from ..tools.file_manager import FileManager
+from ..config import settings
+from ..logging_config import logger
 from ..cli.console import (
     console,
     collect_multiline_code,
@@ -19,35 +21,216 @@ from ..cli.console import (
     display_feedback_items,
     display_guardrail_warnings,
     display_metrics_table,
+    display_per_file_metrics,
     prompt_human_action,
+    select_file_interactive,
+    display_project_tree,
 )
 
 
 class WorkflowOrchestrator:
-    def __init__(self, output_dir: str = "output"):
-        self.coder = CoderAgent()
-        self.tester = TesterAgent()
-        self.reviewer = ReviewerAgent()
-        self.validator = ValidatorAgent()
-        self.file_manager = FileManager()
-        self.output_dir = output_dir
+    def __init__(
+        self,
+        output_dir: str = None,
+        coder: CoderAgent = None,
+        tester: TesterAgent = None,
+        reviewer: ReviewerAgent = None,
+        validator: ValidatorAgent = None,
+        file_manager: FileManager = None,
+    ):
+        self.coder = coder or CoderAgent()
+        self.tester = tester or TesterAgent()
+        self.reviewer = reviewer or ReviewerAgent()
+        self.validator = validator or ValidatorAgent()
+        self.file_manager = file_manager or FileManager()
+        self.output_dir = output_dir or settings.RUNS_DIR
 
     # ==================================================================
-    # CHECKPOINT 1 — Code Review (approve / reject / edit)
+    # MAIN WORKFLOW LOOP
+    # ==================================================================
+
+    def run(
+        self,
+        requirements: str,
+        mode: str = "GENERATE",
+        input_files: dict = None,
+        project_name: str = "",
+        project_type: str = "library",
+        is_project_mode: bool = False,
+    ):
+        start_time = time.time()
+        context = self._create_context(requirements, mode, input_files)
+        context.is_project_mode = is_project_mode
+        context.project_name = project_name
+        context.project_type = project_type
+        self._initialize_run_workspace(context)
+        self._write_input_files(context, input_files)
+
+        while context.retry_count <= context.max_retries:
+            # ── A. CODER AGENT ─────────────────────────────────────
+            if not self._execute_coding_stage(context):
+                return context
+
+            # ── B. CHECKPOINT 1 — Code Review ──────────────────────
+            if self._checkpoint_code(context) == "reject":
+                context.retry_count += 1
+                console.print("\n[bold blue]↩ Looping back to Coder Agent with feedback...[/bold blue]\n")
+                continue
+
+            self._persist_source_to_workspace(context)
+
+            # ── C. TESTER AGENT ─────────────────────────────────────
+            if not self._execute_testing_stage(context):
+                return context
+
+            # ── D. CHECKPOINT 2 — Test Results ─────────────────────
+            test_decision = self._checkpoint_tests(context)
+            if test_decision == "reject":
+                context.retry_count += 1
+                console.print("\n[bold blue]↩ Looping back to Coder Agent to fix test issues...[/bold blue]\n")
+                continue
+            if test_decision == "skip":
+                console.print("\n[yellow]⚠ Tests skipped by human — proceeding with warning.[/yellow]\n")
+
+            # ── E. REVIEWER AGENT ──────────────────────────────────
+            if not self._execute_review_stage(context):
+                return context
+
+            # ── F. VALIDATOR AGENT ─────────────────────────────────
+            self._execute_validation_stage(context)
+
+            # ── G. METRICS ─────────────────────────────────────────
+            self._aggregate_metrics(context, start_time)
+
+            # ── H. CHECKPOINT 3 — Final Review ─────────────────────
+            final_decision = self._checkpoint_final(context)
+
+            if final_decision in ("approve", "edit"):
+                return self._finalize_run(context, start_time)
+
+            console.print(f"\n[bold blue]♻️  Auto-Fix Triggered (Attempt {context.retry_count + 1})[/bold blue]")
+            context.retry_count += 1
+
+        return self._exhausted_retries(context)
+
+    # ==================================================================
+    # CONTEXT SETUP
+    # ==================================================================
+
+    def _create_context(self, requirements: str, mode: str, input_files: dict = None) -> WorkflowContext:
+        context = WorkflowContext(requirements=requirements, mode=mode)
+        if input_files and mode in ("VALIDATE", "HYBRID"):
+            context.project_name = os.path.splitext(os.path.basename(list(input_files.keys())[0]))[0]
+        return context
+
+    def _initialize_run_workspace(self, context: WorkflowContext):
+        run_paths = self.file_manager.ensure_run_dirs(self.output_dir, context.run_id)
+        context.run_root = run_paths["run_root"]
+        context.workspace_path = run_paths["workspace"]
+        context.artifacts_path = run_paths["artifacts"]
+        context.metrics_path = run_paths["metrics"]
+        context.logs_path = run_paths["logs"]
+
+    def _write_input_files(self, context: WorkflowContext, input_files: dict = None):
+        if input_files:
+            context.source_code = input_files
+            for filename, code in input_files.items():
+                self.file_manager.write_file(filename, code, directory=context.workspace_path)
+
+    # ==================================================================
+    # PIPELINE STAGES
+    # ==================================================================
+
+    def _execute_coding_stage(self, context: WorkflowContext) -> bool:
+        context.stage = "CODING"
+        agent_start = time.time()
+        with console.status("[bold green]Coder Agent working...[/bold green]", spinner="dots"):
+            context = self.coder.execute(context)
+        context.metrics["coder_time"] = time.time() - agent_start
+
+        if not context.success:
+            console.print(f"\n[bold red]Coder Agent failed: {context.error_message}[/bold red]")
+            return False
+
+        # Project mode: create project directory and build tree
+        if context.is_project_mode and context.source_code:
+            project_root = self.file_manager.create_project_structure(
+                context.workspace_path,
+                context.project_name,
+                context.source_code,
+            )
+            context.project_tree = self.file_manager.build_project_tree(project_root)
+
+        return True
+
+    def _execute_testing_stage(self, context: WorkflowContext) -> bool:
+        context.stage = "TESTING"
+        agent_start = time.time()
+        with console.status("[bold green]Tester Agent running pytest...[/bold green]", spinner="runner"):
+            context = self.tester.execute(context)
+        context.metrics["tester_time"] = time.time() - agent_start
+
+        if not context.success:
+            console.print(f"\n[bold red]Tester Agent failed: {context.error_message}[/bold red]")
+            return False
+        return True
+
+    def _execute_review_stage(self, context: WorkflowContext) -> bool:
+        context.stage = "REVIEWING"
+        agent_start = time.time()
+        with console.status("[bold green]Reviewer Agent analyzing...[/bold green]", spinner="dots"):
+            context = self.reviewer.execute(context)
+        context.metrics["reviewer_time"] = time.time() - agent_start
+
+        if not context.success:
+            return context.success
+        return True
+
+    def _execute_validation_stage(self, context: WorkflowContext):
+        context.stage = "VALIDATING"
+        agent_start = time.time()
+        with console.status("[bold green]Validator Agent checking...[/bold green]", spinner="toggle10"):
+            context = self.validator.execute(context)
+        context.metrics["validator_time"] = time.time() - agent_start
+
+    def _persist_source_to_workspace(self, context: WorkflowContext):
+        for filename, code in context.source_code.items():
+            self.file_manager.write_file(filename, code, directory=context.workspace_path)
+
+    def _aggregate_metrics(self, context: WorkflowContext, start_time: float):
+        context.metrics["total_time"] = time.time() - start_time
+        context.metrics["attempts"] = context.retry_count + 1
+        context.metrics["coverage"] = context.test_results.get("coverage_line", context.test_results.get("coverage", 0))
+        context.metrics["coverage_line"] = context.test_results.get("coverage_line", 0)
+        context.metrics["coverage_branch"] = context.test_results.get("coverage_branch", 0)
+        context.metrics["human_interventions"] = len(context.human_actions)
+        context.metrics["files_count"] = len(context.source_code)
+
+        # Collect per-file metrics
+        if context.source_code:
+            project_metrics = collect_file_metrics(
+                context.source_code,
+                context.test_results,
+                context.review_issues,
+            )
+            context.metrics["per_file"] = metrics_to_per_file_list(project_metrics)
+            context.metrics["project_metrics"] = project_metrics
+
+    # ==================================================================
+    # CHECKPOINT 1 — Code Review
     # ==================================================================
 
     def _checkpoint_code(self, context: WorkflowContext) -> str:
-        """Human reviews generated/fixed code.
-
-        Returns: "approve", "reject", or "edit".
-        """
         console.print(Panel(
             f"[bold]Checkpoint 1: Code Review  (Attempt {context.retry_count + 1}/{context.max_retries + 1})[/bold]",
             expand=False,
             border_style="yellow",
         ))
 
-        # Show diff if this is an iteration (not the first generation)
+        # Show project tree if in project mode
+        if context.is_project_mode and context.project_tree:
+            display_project_tree(context.project_tree, title="Generated Project Structure")
+
         previous = context.previous_code()
         if previous:
             for filename, code in context.source_code.items():
@@ -60,18 +243,14 @@ class WorkflowOrchestrator:
             for filename, code in context.source_code.items():
                 display_code(filename, code)
 
-        # Show guardrail warnings (if any)
         if context.guardrail_warnings:
             display_guardrail_warnings(context.guardrail_warnings)
 
-        # Show pending feedback items (so the human knows what was addressed)
         resolved = [f for f in context.feedback_items if f.resolved]
         if resolved:
             console.print(f"\n[dim]({len(resolved)} feedback items marked resolved this iteration)[/dim]")
 
         action, feedback_text = prompt_human_action("Code Review", allow_edit=True)
-
-        # Audit log
         context.add_human_action("CODE_REVIEW", action, feedback_text)
 
         if action == "reject" and feedback_text:
@@ -89,37 +268,30 @@ class WorkflowOrchestrator:
         return action
 
     # ==================================================================
-    # CHECKPOINT 2 — Test Results (approve / reject / skip)
+    # CHECKPOINT 2 — Test Results
     # ==================================================================
 
     def _checkpoint_tests(self, context: WorkflowContext) -> str:
-        """Human reviews test results.
-
-        Returns: "approve", "reject", "edit", or "skip".
-        """
         console.print(Panel(
             f"[bold]Checkpoint 2: Test Results  (Attempt {context.retry_count + 1}/{context.max_retries + 1})[/bold]",
             expand=False,
             border_style="yellow",
         ))
 
-        # Display test pass/fail status
         passed = context.test_results.get("passed", False)
         coverage = context.test_results.get("coverage", 0)
         status = "[bold green]PASSED[/bold green]" if passed else "[bold red]FAILED[/bold red]"
         console.print(f"\nTests: {status}   |   Coverage: {coverage}%")
 
-        # Show test output
         test_output = context.test_results.get("output", "")
         if test_output:
             border = "green" if passed else "red"
             console.print(Panel(test_output, title="Test Output", border_style=border))
 
-        # Tip for the user
         console.print(
-            "\n[dim]\U0001f4a1 Tip: \\[e]dit to paste your own test code, "
-            "\\[r]eject to ask AI to rewrite tests, "
-            "\\[s]kip to proceed without tests[/dim]"
+            "\n[dim]Tip: [e]dit to paste your own test code, "
+            "[r]eject to ask AI to rewrite tests, "
+            "[s]kip to proceed without tests[/dim]"
         )
 
         action, feedback_text = prompt_human_action(
@@ -144,24 +316,22 @@ class WorkflowOrchestrator:
         return action
 
     # ==================================================================
-    # CHECKPOINT 3 — Final Review (approve / reject / edit)
+    # CHECKPOINT 3 — Final Review
     # ==================================================================
 
     def _checkpoint_final(self, context: WorkflowContext) -> str:
-        """Human performs final quality gate.
-
-        Returns: "approve", "reject", or "edit".
-        """
         console.print(Panel(
             f"[bold]Checkpoint 3: Final Review  (Attempt {context.retry_count + 1}/{context.max_retries + 1})[/bold]",
             expand=False,
             border_style="yellow",
         ))
 
-        # 1. Metrics
         display_metrics_table(context.metrics)
 
-        # 2. Test output if failed
+        # Show per-file metrics if available
+        if context.metrics.get("per_file"):
+            display_per_file_metrics(context.metrics["per_file"])
+
         if not context.test_results.get("passed"):
             console.print(Panel(
                 context.test_results.get("output", ""),
@@ -169,28 +339,24 @@ class WorkflowOrchestrator:
                 border_style="red",
             ))
 
-        # 3. Code review report
         if context.review_issues:
             full_report = "\n".join(context.review_issues)
             console.print(Panel(full_report, title="Code Review Report", border_style="blue"))
 
-        # 4. Aggregated feedback items
         unresolved = context.unresolved_feedback()
         if unresolved:
             display_feedback_items(unresolved)
 
         action, feedback_text = prompt_human_action("Final Review", allow_edit=True)
-
         context.add_human_action("FINAL_REVIEW", action, feedback_text)
 
         if action == "reject" and feedback_text:
-            # Build structured feedback from the human's note + automated issues
             msg = "User rejected final review."
             if not context.test_results.get("passed"):
                 msg += " Tests failed."
-            if context.metrics.get("coverage", 0) < 80:
+            if context.metrics.get("coverage", 0) < settings.MIN_COVERAGE:
                 msg += f" Coverage too low ({context.metrics['coverage']}%)."
-            if context.metrics.get("pylint_score", 0) < 8:
+            if context.metrics.get("pylint_score", 0) < settings.MIN_PYLINT_SCORE:
                 msg += f" Pylint score too low ({context.metrics['pylint_score']})."
             msg += f" User note: {feedback_text}"
             context.feedback_items.append(FeedbackItem(
@@ -207,12 +373,24 @@ class WorkflowOrchestrator:
         return action
 
     # ==================================================================
-    # Human test-edit helper
+    # Human edit helpers
     # ==================================================================
 
+    def _handle_human_edit(self, context: WorkflowContext, text: str):
+        filenames = list(context.source_code.keys())
+        if len(filenames) == 1:
+            targets = [filenames[0]]
+        else:
+            selected = select_file_interactive(filenames)
+            targets = [selected] if selected != "all" else filenames
+
+        for target in targets:
+            new_code = self._get_edit_code(target, context.source_code.get(target, ""), text)
+            if new_code:
+                CoderAgent.apply_human_edit(context, target, new_code)
+                console.print(f"[green]✅ Code for {target} updated with your edit.[/green]")
+
     def _handle_human_test_edit(self, context: WorkflowContext, text: str):
-        """Let the user paste or provide test code, write it, and re-run pytest."""
-        # Determine test filename from first source file
         filenames = list(context.source_code.keys())
         test_filename = f"test_{filenames[0]}" if filenames else "test_main.py"
 
@@ -228,171 +406,91 @@ class WorkflowOrchestrator:
             new_test_code = collect_multiline_code()
 
         if new_test_code.strip():
-            self.file_manager.write_file(test_filename, new_test_code, directory=self.output_dir)
-            console.print(f"[green]\u2705 Test file {test_filename} updated.[/green]")
+            self.file_manager.write_file(test_filename, new_test_code, directory=context.workspace_path)
+            console.print(f"[green]✅ Test file {test_filename} updated.[/green]")
 
-            # Re-run pytest with the new tests
             console.print("[bold green]Re-running pytest with your tests...[/bold green]")
             from ..tools.python_runner import PythonRunner
             runner = PythonRunner()
-            success, output, coverage = runner.run_pytest(self.output_dir)
-            context.test_results = {
-                "passed": success,
-                "output": output,
-                "coverage": coverage,
-            }
+            context.test_results = runner.run_pytest(context.workspace_path)
+            success = context.test_results["passed"]
             result_str = "[bold green]PASSED[/bold green]" if success else "[bold red]FAILED[/bold red]"
             console.print(f"Re-run result: {result_str}")
 
-    # ==================================================================
-    # Human edit helper
-    # ==================================================================
-
-    def _handle_human_edit(self, context: WorkflowContext, text: str):
-        """Process a human 'edit' action — either inline code or a file path."""
-        # Determine target filename
-        filenames = list(context.source_code.keys())
-        if len(filenames) == 1:
-            target = filenames[0]
-        else:
-            console.print(f"Available files: {', '.join(filenames)}")
-            target = console.input("[bold yellow]Which file to edit?[/bold yellow] ").strip()
-            if target not in filenames:
-                console.print(f"[red]Unknown file '{target}', defaulting to {filenames[0]}[/red]")
-                target = filenames[0]
-
-        # The text could be a file path or the user needs to paste code
-        new_code = ""
+    def _get_edit_code(self, filename: str, current_code: str, text: str) -> str:
         if text and os.path.isfile(text):
             with open(text, "r", encoding="utf-8") as f:
-                new_code = f.read()
+                code = f.read()
             console.print(f"[green]Read code from {text}[/green]")
+            return code
         elif text and len(text) > 20:
-            # Treat as inline code
-            new_code = text
+            return text
         else:
-            console.print(f"\n[bold]Editing: [cyan]{target}[/cyan][/bold]")
-            new_code = collect_multiline_code()
-
-        if new_code.strip():
-            CoderAgent.apply_human_edit(context, target, new_code)
-            console.print(f"[green]✅ Code for {target} updated with your edit.[/green]")
+            console.print(f"\n[bold]Editing: [cyan]{filename}[/cyan][/bold]")
+            console.print(f"[dim]Current content shown above. Paste new code below.[/dim]")
+            return collect_multiline_code()
 
     # ==================================================================
-    # MAIN WORKFLOW LOOP
+    # Finalization
     # ==================================================================
 
-    def run(self, requirements: str, mode: str = "GENERATE", input_files: dict = None):
-        start_time = time.time()
-
-        # Setup output directory
-        if os.path.exists(self.output_dir):
-            shutil.rmtree(self.output_dir)
-        os.makedirs(self.output_dir, exist_ok=True)
-
-        context = WorkflowContext(requirements=requirements, mode=mode)
-        if input_files:
-            context.source_code = input_files
-
-        while context.retry_count <= context.max_retries:
-
-            # ── A. CODER AGENT ─────────────────────────────────────
-            context.stage = "CODING"
-            agent_start = time.time()
-            with console.status("[bold green]Coder Agent working...[/bold green]", spinner="dots"):
-                context = self.coder.execute(context)
-            context.metrics['coder_time'] = time.time() - agent_start
-
-            if not context.success:
-                console.print(f"\n[bold red]Coder Agent failed: {context.error_message}[/bold red]")
-                return context
-
-            # ── B. CHECKPOINT 1 — Code Review ──────────────────────
-            code_decision = self._checkpoint_code(context)
-            if code_decision == "reject":
-                context.retry_count += 1
-                console.print("\n[bold blue]↩ Looping back to Coder Agent with feedback...[/bold blue]\n")
-                continue
-            # "edit" falls through — code was replaced inline, proceed to testing
-            # "approve" falls through — proceed to testing
-
-            # Save approved/edited code to output directory
+    def _finalize_run(self, context: WorkflowContext, start_time: float) -> WorkflowContext:
+        if context.retry_count > 0:
             for filename, code in context.source_code.items():
-                self.file_manager.write_file(filename, code, directory=self.output_dir)
+                self.file_manager.write_file(filename, code, directory=context.workspace_path)
 
-            # ── C. TESTER AGENT ─────────────────────────────────────
-            context.stage = "TESTING"
-            agent_start = time.time()
-            with console.status("[bold green]Tester Agent running pytest...[/bold green]", spinner="runner"):
-                context = self.tester.execute(context)
-            context.metrics['tester_time'] = time.time() - agent_start
+        context.stage = "COMPLETE"
+        console.clear()
+        console.print("[bold green]🚀 PIPELINE COMPLETE[/bold green]\n")
 
-            if not context.success:
-                console.print(f"\n[bold red]Tester Agent failed: {context.error_message}[/bold red]")
-                return context
+        # Show project tree if project mode
+        if context.is_project_mode and context.project_tree:
+            display_project_tree(context.project_tree, title="Generated Project Structure")
 
-            # ── D. CHECKPOINT 2 — Test Results ─────────────────────
-            test_decision = self._checkpoint_tests(context)
-            if test_decision == "reject":
-                context.retry_count += 1
-                console.print("\n[bold blue]↩ Looping back to Coder Agent to fix test issues...[/bold blue]\n")
-                continue
-            if test_decision == "edit":
-                # Tests were re-run after edit; fall through to reviewer
-                pass
-            if test_decision == "skip":
-                console.print("\n[yellow]⚠ Tests skipped by human — proceeding with warning.[/yellow]\n")
+        for filename, code in context.source_code.items():
+            syntax = Syntax(code, "python", theme="monokai", line_numbers=True, word_wrap=False)
+            panel = Panel(
+                syntax,
+                title=f"Final Output: {filename}",
+                border_style="green",
+                padding=(0, 1),
+                expand=False,
+            )
+            console.print(panel)
 
-            # ── E. REVIEWER AGENT ──────────────────────────────────
-            context.stage = "REVIEWING"
-            agent_start = time.time()
-            with console.status("[bold green]Reviewer Agent analyzing...[/bold green]", spinner="dots"):
-                context = self.reviewer.execute(context)
-            context.metrics['reviewer_time'] = time.time() - agent_start
+        console.print(Panel("[bold green]STATUS: READY TO MERGE[/bold green]", border_style="green"))
+        context.success = True
+        self._persist_run_artifacts(context)
 
-            if not context.success:
-                return context
+        # Generate HTML report
+        try:
+            from ..reports.html_report import generate_html_report
+            report_path = generate_html_report(
+                context,
+                os.path.join(context.artifacts_path, "report.html"),
+            )
+            logger.info("HTML report generated: %s", report_path)
+        except Exception as e:
+            logger.warning("Failed to generate HTML report: %s", e)
 
-            # ── F. VALIDATOR AGENT ─────────────────────────────────
-            context.stage = "VALIDATING"
-            agent_start = time.time()
-            with console.status("[bold green]Validator Agent checking...[/bold green]", spinner="toggle10"):
-                context = self.validator.execute(context)
-            context.metrics['validator_time'] = time.time() - agent_start
+        return context
 
-            # Aggregate metrics for display
-            context.metrics['total_time'] = time.time() - start_time
-            context.metrics['attempts'] = context.retry_count + 1
-            context.metrics['coverage'] = context.test_results.get('coverage', 0)
-
-            # ── G. CHECKPOINT 3 — Final Review ─────────────────────
-            final_decision = self._checkpoint_final(context)
-
-            if final_decision == "approve" or final_decision == "edit":
-                # If "edit", code was already replaced inline; save it
-                if final_decision == "edit":
-                    for filename, code in context.source_code.items():
-                        self.file_manager.write_file(filename, code, directory=self.output_dir)
-
-                context.stage = "COMPLETE"
-                console.clear()
-                console.print("[bold green]🚀 PIPELINE COMPLETE[/bold green]\n")
-
-                # Display final code
-                for filename, code in context.source_code.items():
-                    console.print(Panel(f"Final Output: {filename}", border_style="green"))
-                    syntax = Syntax(code, "python", theme="monokai", line_numbers=True)
-                    console.print(syntax)
-
-                console.print(Panel("[bold green]STATUS: READY TO MERGE[/bold green]", border_style="green"))
-                context.success = True
-                return context
-            else:
-                # Rejected — loop back to coder
-                console.print(f"\n[bold blue]♻️  Auto-Fix Triggered (Attempt {context.retry_count + 1})[/bold blue]")
-                context.retry_count += 1
-
-        # Exhausted retries
+    def _exhausted_retries(self, context: WorkflowContext) -> WorkflowContext:
         context.stage = "REJECTED"
+        self._persist_run_artifacts(context)
         console.print("\n[bold red]❌ MAX RETRIES REACHED.[/bold red]")
         return context
+
+    def _persist_run_artifacts(self, context: WorkflowContext):
+        self.file_manager.write_json("summary.json", {
+            "run_id": context.run_id,
+            "stage": context.stage,
+            "attempts": context.retry_count + 1,
+            "success": context.success,
+            "current_step": context.current_step,
+            "workspace_path": context.workspace_path,
+        }, context.artifacts_path)
+        self.file_manager.write_json("feedback.json", [
+            item.__dict__ for item in context.feedback_items
+        ], context.artifacts_path)
+        self.file_manager.write_json("metrics.json", context.metrics, context.metrics_path)

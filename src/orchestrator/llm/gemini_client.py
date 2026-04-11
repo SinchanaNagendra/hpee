@@ -2,14 +2,16 @@
 import re
 import time
 from typing import Optional
+
 from openai import OpenAI, RateLimitError, APIError
-from orchestrator.config import settings
 
-class LLMError(Exception):
-    """Custom exception for LLM failures."""
-    pass
+from .base import BaseLLMClient
+from ..config import settings
+from ..exceptions import LLMError
+from ..logging_config import logger
 
-class GeminiClient:
+
+class GeminiClient(BaseLLMClient):
     def __init__(self):
         settings.validate()
         self.client = OpenAI(
@@ -20,7 +22,7 @@ class GeminiClient:
 
     @staticmethod
     def _sanitize(text: str) -> str:
-        """Strip control‑character tokens (e.g. <ctrl63>) that some models inject."""
+        """Strip control-character tokens that some models inject."""
         text = re.sub(r'<ctrl\d+>', '', text)
         text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)
         return text
@@ -59,15 +61,15 @@ class GeminiClient:
                 content = response.choices[0].message.content or ""
                 return self._sanitize(content)
 
-            except RateLimitError as e:
+            except RateLimitError:
                 retries += 1
-                wait_time = 30  # Wait 30 seconds on rate limit
-                print(f"Rate limit hit. Retrying in {wait_time}s... ({retries}/{max_retries})")
+                wait_time = min(30, 2 ** retries)
+                logger.warning("Rate limit hit. Retrying in %ds... (%d/%d)", wait_time, retries, max_retries)
                 time.sleep(wait_time)
-                
+
             except APIError as e:
-                raise LLMError(f"API Error: {str(e)}")
+                raise LLMError(f"API Error: {str(e)}") from e
             except Exception as e:
                 raise LLMError(f"Unexpected LLM error: {str(e)}") from e
-        
+
         raise LLMError("Max retries reached. Please check your API quota.")
