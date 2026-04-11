@@ -1,48 +1,110 @@
-import typer
 import os
-from typing import List
+from typing import List, Optional
+
+import typer
+
 from orchestrator.cli import console
 from orchestrator.core.workflow import WorkflowOrchestrator
 from orchestrator.tools.file_manager import FileManager
 
-app = typer.Typer()
+app = typer.Typer(help="AI Development Orchestrator — Generate, validate, and complete Python projects.")
+
 
 @app.command()
-def generate(requirements: List[str] = typer.Argument(...)):
-    """Mode 1: Generate code from scratch."""
+def generate(
+    requirements: List[str] = typer.Argument(..., help="Requirements for code generation"),
+    output_dir: str = typer.Option("output", "--output-dir", "-o", help="Base directory for run artifacts"),
+):
+    """Generate code from scratch based on requirements."""
     prompt_text = " ".join(requirements)
     console.print_header()
-    console.console.print(f"[bold]Mode 1: AI Generation[/bold]")
-    
-    orchestrator = WorkflowOrchestrator()
+    console.console.print("[bold]Mode 1: AI Generation[/bold]")
+
+    orchestrator = WorkflowOrchestrator(output_dir=output_dir)
     orchestrator.run(prompt_text, mode="GENERATE")
 
-@app.command()
-def validate(filepath: str = typer.Argument(...)):
-    """Mode 2: Validate and improve existing code."""
-    console.print_header()
-    console.console.print(f"[bold]Mode 2: Validation[/bold]")
-    
-    fm = FileManager()
-    code = fm.read_file(filepath)
-    filename = os.path.basename(filepath)
-    
-    orchestrator = WorkflowOrchestrator()
-    orchestrator.run("Validate code", mode="VALIDATE", input_files={filename: code})
 
 @app.command()
-def complete(filepath: str = typer.Argument(...), requirements: List[str] = typer.Argument(None)):
-    """Mode 3: Complete a code skeleton."""
-    prompt_text = " ".join(requirements) if requirements else "Implement logic."
+def validate(
+    filepath: str = typer.Argument(..., help="Path to the Python file to validate"),
+    output_dir: str = typer.Option("output", "--output-dir", "-o", help="Base directory for run artifacts"),
+):
+    """Validate and improve existing Python code."""
     console.print_header()
-    console.console.print(f"[bold]Mode 3: Hybrid[/bold]")
-    
+    console.console.print("[bold]Mode 2: Validation[/bold]")
+
     fm = FileManager()
     code = fm.read_file(filepath)
     filename = os.path.basename(filepath)
-    
-    orchestrator = WorkflowOrchestrator()
+
+    orchestrator = WorkflowOrchestrator(output_dir=output_dir)
+    orchestrator.run("Validate code", mode="VALIDATE", input_files={filename: code})
+
+
+@app.command()
+def complete(
+    filepath: str = typer.Argument(..., help="Path to the skeleton Python file"),
+    requirements: Optional[List[str]] = typer.Argument(None, help="Additional requirements"),
+    output_dir: str = typer.Option("output", "--output-dir", "-o", help="Base directory for run artifacts"),
+):
+    """Complete a Python code skeleton."""
+    prompt_text = " ".join(requirements) if requirements else "Implement logic."
+    console.print_header()
+    console.console.print("[bold]Mode 3: Hybrid[/bold]")
+
+    fm = FileManager()
+    code = fm.read_file(filepath)
+    filename = os.path.basename(filepath)
+
+    orchestrator = WorkflowOrchestrator(output_dir=output_dir)
     orchestrator.run(prompt_text, mode="HYBRID", input_files={filename: code})
+
+
+@app.command()
+def project(
+    requirements: List[str] = typer.Argument(..., help="Project requirements description"),
+    name: str = typer.Option(None, "--name", "-n", help="Project name (derived from requirements if omitted)"),
+    type: str = typer.Option("library", "--type", "-t", help="Project type: fastapi|flask|cli|library|script"),
+    output_dir: str = typer.Option("output", "--output-dir", "-o", help="Base output directory"),
+):
+    """Generate a complete Python project with full directory structure.
+
+    Creates a production-ready project with proper package layout, tests,
+    configuration files, and CI/CD pipeline.
+    """
+    project_name = name or _derive_project_name(requirements)
+    prompt_text = (
+        f"Project Name: {project_name}\n"
+        f"Project Type: {type}\n"
+        + " ".join(requirements)
+    )
+
+    console.print_header()
+    console.console.print("[bold]Mode 4: Full Project Generation[/bold]")
+    console.console.print(f"  Project: [cyan]{project_name}[/cyan]  Type: [cyan]{type}[/cyan]")
+
+    orchestrator = WorkflowOrchestrator(output_dir=output_dir)
+    orchestrator.run(
+        prompt_text,
+        mode="GENERATE",
+        project_name=project_name,
+        project_type=type,
+        is_project_mode=True,
+    )
+
+
+def _derive_project_name(requirements: List[str]) -> str:
+    """Derive a project name from the requirements text."""
+    text = " ".join(requirements).lower()
+    for keyword in ["build", "create", "make", "develop", "implement"]:
+        if keyword in text:
+            parts = text.split(keyword, 1)
+            if len(parts) > 1:
+                after = parts[1].strip().split()[0:3]
+                return "_".join(w for w in after if w.isalnum())
+    words = text.split()[:3]
+    return "_".join(w for w in words if w.isalnum())
+
 
 if __name__ == "__main__":
     app()

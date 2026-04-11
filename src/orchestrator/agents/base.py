@@ -1,6 +1,6 @@
-# src/orchestrator/agents/base.py
 from abc import ABC, abstractmethod
 from orchestrator.core.context import WorkflowContext
+
 
 class BaseAgent(ABC):
     def __init__(self, name: str):
@@ -9,4 +9,4 @@ class BaseAgent(ABC):
     @abstractmethod
     def execute(self, context: WorkflowContext) -> WorkflowContext:
         """Process the context and return the updated context."""
-        pass
+        ...

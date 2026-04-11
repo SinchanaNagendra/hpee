@@ -7,6 +7,8 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
+from ..config import settings
+
 console = Console()
 
 
@@ -35,14 +37,22 @@ def print_success(message: str):
 def display_code(filename: str, code: str):
     console.print(f"\n[bold]📄 File:[/bold] [cyan]{filename}[/cyan]")
     try:
-        syntax = Syntax(code, "python", theme="monokai", line_numbers=True, word_wrap=True)
-        console.print(syntax)
+        syntax = Syntax(code, "python", theme="monokai", line_numbers=True, word_wrap=False)
+        # Wrap in a panel so long lines get cropped cleanly with visible overflow
+        panel = Panel(
+            syntax,
+            title=filename,
+            border_style="dim",
+            padding=(0, 1),
+            expand=False,
+        )
+        console.print(panel)
     except Exception:
         console.print(code)
 
 
 # ---------------------------------------------------------------------------
-# Diff display  (Phase 6 — Step 13)
+# Diff display
 # ---------------------------------------------------------------------------
 
 def display_code_diff(old_code: str, new_code: str, filename: str, iteration: int = 0):
@@ -77,11 +87,12 @@ def display_code_diff(old_code: str, new_code: str, filename: str, iteration: in
         else:
             diff_text.append(line_str + "\n")
 
-    console.print(Panel(diff_text, title=title, border_style="yellow"))
+    diff_text.no_wrap = True
+    console.print(Panel(diff_text, title=title, border_style="yellow", expand=False))
 
 
 # ---------------------------------------------------------------------------
-# Feedback items display  (Phase 6 — Step 14)
+# Feedback items display
 # ---------------------------------------------------------------------------
 
 def _truncate_description(text: str, max_lines: int = 4) -> str:
@@ -146,7 +157,39 @@ def display_guardrail_warnings(warnings: List[str]):
 
 
 # ---------------------------------------------------------------------------
-# Human-in-the-loop prompt  (Phase 6 — Step 15)
+# Project tree display
+# ---------------------------------------------------------------------------
+
+def display_project_tree(tree_string: str, title: str = "Project Structure"):
+    """Display the project directory tree using Rich."""
+    if tree_string:
+        console.print(Panel(tree_string, title=title, border_style="cyan"))
+
+
+# ---------------------------------------------------------------------------
+# Interactive file selector
+# ---------------------------------------------------------------------------
+
+def select_file_interactive(filenames: list) -> str:
+    """Display a numbered list of files and let the user pick one or all."""
+    console.print("\n[bold]Files:[/bold]")
+    for idx, name in enumerate(filenames, 1):
+        console.print(f"  [cyan]{idx}[/cyan]. {name}")
+    console.print(f"  [cyan]0[/cyan]. [dim]All files[/dim]")
+
+    while True:
+        choice = console.input("[bold yellow]Select file number:[/bold yellow] ").strip()
+        if choice.isdigit():
+            num = int(choice)
+            if num == 0:
+                return "all"
+            if 1 <= num <= len(filenames):
+                return filenames[num - 1]
+        console.print(f"[red]Invalid selection. Enter 0-{len(filenames)}[/red]")
+
+
+# ---------------------------------------------------------------------------
+# Human-in-the-loop prompt
 # ---------------------------------------------------------------------------
 
 def prompt_human_action(
@@ -195,7 +238,7 @@ def prompt_human_action(
 # ---------------------------------------------------------------------------
 
 def collect_multiline_code() -> str:
-    """Collect multi‑line code from the user until they type END on its own line."""
+    """Collect multi-line code from the user until they type END on its own line."""
     console.print("[dim]Paste your code below. Type END on its own line when done:[/dim]")
     lines = []
     while True:
@@ -207,7 +250,7 @@ def collect_multiline_code() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Metrics table (existing, preserved)
+# Metrics table
 # ---------------------------------------------------------------------------
 
 def display_metrics_table(metrics: dict):
@@ -224,35 +267,79 @@ def display_metrics_table(metrics: dict):
     loc = metrics.get('loc', 0)
     table.add_row("Lines of Code", str(loc), "📄")
 
-    # 3. Pylint Score
+    # 3. Files Generated
+    files_count = metrics.get('files_count', 0)
+    if files_count:
+        table.add_row("Files Generated", str(files_count), "📁")
+
+    # 4. Pylint Score — use config threshold
     score = metrics.get('pylint_score', 0)
-    if score >= 9.0:
+    if score >= settings.MIN_PYLINT_SCORE + 1:
         score_status = "✅"
-    elif score >= 5.0:
+    elif score >= settings.MIN_PYLINT_SCORE:
         score_status = "🟡"
     else:
         score_status = "⚠️"
     table.add_row("Pylint Score", f"{score:.1f}/10", score_status)
 
-    # 4. Test Coverage
-    coverage = metrics.get('coverage', 0)
-    if coverage >= 80:
+    # 5. Test Coverage — use config threshold
+    coverage = metrics.get('coverage_line', metrics.get('coverage', 0))
+    if coverage >= settings.MIN_COVERAGE:
         cov_status = "✅"
     elif coverage > 0:
         cov_status = "🟡"
     else:
         cov_status = "❌"
-    table.add_row("Test Coverage", f"{coverage}%", cov_status)
+    table.add_row("Line Coverage", f"{coverage}%", cov_status)
+    branch_coverage = metrics.get("coverage_branch", 0)
+    table.add_row("Branch Coverage", f"{branch_coverage}%", "ℹ️")
 
-    # 5. Security
+    # 6. Security
     sec = metrics.get('security_issues', 0)
     sec_status = "✅" if sec == 0 else "🚨"
     table.add_row("Security Warnings", str(sec), sec_status)
 
-    # 6. Attempts
+    # 7. Attempts
     attempts = metrics.get('attempts', 1)
     att_status = "✅" if attempts == 1 else "♻️"
     table.add_row("Auto-Fix Attempts", str(attempts), att_status)
+    interventions = metrics.get("human_interventions", 0)
+    table.add_row("Human Interventions", str(interventions), "👤")
+
+    console.print(table)
+
+
+# ---------------------------------------------------------------------------
+# Per-file metrics table
+# ---------------------------------------------------------------------------
+
+def display_per_file_metrics(per_file_data: list):
+    """Show coverage and quality per file."""
+    if not per_file_data:
+        return
+
+    table = Table(
+        title="📋 Per-File Metrics",
+        show_header=True,
+        header_style="bold magenta",
+        border_style="blue",
+    )
+    table.add_column("File", style="cyan")
+    table.add_column("Lines", justify="right")
+    table.add_column("Coverage", justify="right")
+    table.add_column("Pylint", justify="right")
+    table.add_column("Issues", justify="right")
+
+    for entry in per_file_data:
+        coverage = entry.get("coverage", 0)
+        cov_style = "green" if coverage >= settings.MIN_COVERAGE else "red"
+        table.add_row(
+            entry.get("filename", "—"),
+            str(entry.get("lines", 0)),
+            f"[{cov_style}]{coverage}%[/{cov_style}]",
+            f"{entry.get('pylint_score', 0):.1f}",
+            str(entry.get("issues", 0)),
+        )
 
     console.print(table)
 

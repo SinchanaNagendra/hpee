@@ -1,7 +1,0 @@
-python -m orchestrator.main generate "Create a function that calculates the area of a circle."
-
-python -m orchestrator.main validate bad_code.py
-
-hybrid
-python -m orchestrator.main complete skeleton.py "Multiply two numbers"
-
