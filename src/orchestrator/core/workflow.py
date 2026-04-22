@@ -12,6 +12,8 @@ from ..agents.reviewer import ReviewerAgent
 from ..agents.validator import ValidatorAgent
 from ..tools.file_manager import FileManager
 from ..config import settings
+from ..llm.cost_tracker import CostTracker
+from ..llm.factory import create_llm_client
 from ..logging_config import logger
 from ..cli.console import (
     console,
@@ -38,9 +40,12 @@ class WorkflowOrchestrator:
         validator: ValidatorAgent = None,
         file_manager: FileManager = None,
     ):
-        self.coder = coder or CoderAgent()
-        self.tester = tester or TesterAgent()
-        self.reviewer = reviewer or ReviewerAgent()
+        budget = settings.LLM_BUDGET_LIMIT_USD or None
+        self.cost_tracker = CostTracker(budget_limit_usd=budget)
+        llm = create_llm_client(cost_tracker=self.cost_tracker)
+        self.coder = coder or CoderAgent(llm=llm)
+        self.tester = tester or TesterAgent(llm=llm)
+        self.reviewer = reviewer or ReviewerAgent(llm=llm)
         self.validator = validator or ValidatorAgent()
         self.file_manager = file_manager or FileManager()
         self.output_dir = output_dir or settings.RUNS_DIR
@@ -205,6 +210,7 @@ class WorkflowOrchestrator:
         context.metrics["coverage_branch"] = context.test_results.get("coverage_branch", 0)
         context.metrics["human_interventions"] = len(context.human_actions)
         context.metrics["files_count"] = len(context.source_code)
+        context.metrics["llm_cost"] = self.cost_tracker.get_summary()
 
         # Collect per-file metrics
         if context.source_code:

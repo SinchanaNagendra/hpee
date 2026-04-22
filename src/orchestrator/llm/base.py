@@ -1,11 +1,32 @@
 """Abstract base class for LLM clients."""
 
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from .cost_tracker import CostTracker
 
 
 class BaseLLMClient(ABC):
     """Interface that all LLM client implementations must follow."""
+
+    def __init__(self):
+        self._cost_tracker: Optional["CostTracker"] = None
+        self._provider_name: str = ""
+
+    def set_cost_tracker(self, tracker: Optional["CostTracker"]) -> None:
+        self._cost_tracker = tracker
+
+    def _report_usage(
+        self, model: str, prompt_tokens: int, completion_tokens: int
+    ) -> None:
+        if self._cost_tracker is not None:
+            self._cost_tracker.record(
+                model=model,
+                provider=self._provider_name,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
 
     @abstractmethod
     def generate(

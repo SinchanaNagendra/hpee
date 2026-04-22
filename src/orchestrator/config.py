@@ -8,13 +8,24 @@ load_dotenv()
 class Settings:
     PROJECT_NAME: str = "AI Development Orchestrator"
 
-    # LLM Configuration
+    # LLM Provider selection
+    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "gemini")  # "gemini" or "openai"
+
+    # Gemini Configuration
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     GEMINI_BASE_URL: str = os.getenv(
         "GEMINI_BASE_URL",
         "https://generativelanguage.googleapis.com/v1beta/openai/",
     )
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+    # OpenAI Configuration
+    OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+    OPENAI_BASE_URL: str = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+
+    # Cost tracking (0 = disabled)
+    LLM_BUDGET_LIMIT_USD: float = float(os.getenv("LLM_BUDGET_LIMIT_USD", "0") or "0")
 
     # Run/Workspace configuration
     RUNS_DIR: str = os.getenv("RUNS_DIR", "output")
@@ -37,9 +48,22 @@ class Settings:
 
     @classmethod
     def validate(cls):
-        if not cls.GEMINI_API_KEY:
+        provider = cls.LLM_PROVIDER.lower()
+        if provider == "gemini":
+            if not cls.GEMINI_API_KEY:
+                from .exceptions import ConfigurationError
+                raise ConfigurationError("GEMINI_API_KEY not found in environment variables.")
+        elif provider == "openai":
+            cls.validate_openai()
+        else:
             from .exceptions import ConfigurationError
-            raise ConfigurationError("GEMINI_API_KEY not found in environment variables.")
+            raise ConfigurationError(f"Unknown LLM_PROVIDER: {provider}. Use 'gemini' or 'openai'.")
+
+    @classmethod
+    def validate_openai(cls):
+        if not cls.OPENAI_API_KEY:
+            from .exceptions import ConfigurationError
+            raise ConfigurationError("OPENAI_API_KEY not found in environment variables.")
 
 
 settings = Settings()

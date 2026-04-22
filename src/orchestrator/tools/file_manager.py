@@ -1,5 +1,6 @@
-import os
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -108,3 +109,24 @@ class FileManager:
                     entry, lines, prefix + extension, max_depth,
                     skip_dirs, current_depth + 1,
                 )
+
+    # ------------------------------------------------------------------
+    # Git initialization
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def git_init(project_path: str) -> bool:
+        """Initialize a git repository at the given path.
+
+        Returns:
+            True if git init succeeded, False if git is not available.
+        """
+        try:
+            subprocess.run(
+                ["git", "init", project_path],
+                capture_output=True,
+                check=True,
+            )
+            return True
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            return False

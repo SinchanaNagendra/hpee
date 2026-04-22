@@ -17,6 +17,10 @@ class LLMResponseParseError(LLMError):
     """Raised when the LLM response cannot be parsed as valid JSON."""
 
 
+class LLMBudgetExceeded(LLMError):
+    """Raised when LLM cost tracking detects spending has exceeded the configured budget."""
+
+
 class WorkflowError(OrchestratorError):
     """Raised for invalid mode, exhausted retries, or workflow state issues."""
 

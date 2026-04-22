@@ -1,9 +1,10 @@
 # src/orchestrator/llm/gemini_client.py
+import random
 import re
 import time
 from typing import Optional
 
-from openai import OpenAI, RateLimitError, APIError
+from openai import APIConnectionError, APIError, APITimeoutError, OpenAI, RateLimitError
 
 from .base import BaseLLMClient
 from ..config import settings
@@ -13,12 +14,14 @@ from ..logging_config import logger
 
 class GeminiClient(BaseLLMClient):
     def __init__(self):
+        super().__init__()
         settings.validate()
         self.client = OpenAI(
             api_key=settings.GEMINI_API_KEY,
-            base_url=settings.GEMINI_BASE_URL
+            base_url=settings.GEMINI_BASE_URL,
         )
         self.model = settings.GEMINI_MODEL
+        self._provider_name = "gemini"
 
     @staticmethod
     def _sanitize(text: str) -> str:
@@ -52,13 +55,24 @@ class GeminiClient(BaseLLMClient):
                 response = self.client.chat.completions.create(
                     **request_kwargs,
                 )
+
+                prompt_tokens = getattr(response.usage, "prompt_tokens", 0) or 0
+                completion_tokens = getattr(response.usage, "completion_tokens", 0) or 0
+                self._report_usage(self.model, prompt_tokens, completion_tokens)
+
                 content = response.choices[0].message.content or ""
                 return self._sanitize(content)
 
             except RateLimitError:
                 retries += 1
-                wait_time = min(30, 2 ** retries)
-                logger.warning("Rate limit hit. Retrying in %ds... (%d/%d)", wait_time, retries, max_retries)
+                wait_time = min(30, 2 ** retries) + random.uniform(0, 1)
+                logger.warning("Rate limit hit. Retrying in %.1fs... (%d/%d)", wait_time, retries, max_retries)
+                time.sleep(wait_time)
+
+            except (APITimeoutError, APIConnectionError):
+                retries += 1
+                wait_time = min(30, 2 ** retries) + random.uniform(0, 1)
+                logger.warning("Transient error. Retrying in %.1fs... (%d/%d)", wait_time, retries, max_retries)
                 time.sleep(wait_time)
 
             except APIError as e:

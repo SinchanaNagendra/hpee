@@ -99,3 +99,19 @@ def mock_env(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-12345")
     monkeypatch.setenv("GEMINI_BASE_URL", "https://fake-api.example.com")
     monkeypatch.setenv("GEMINI_MODEL", "test-model")
+
+
+@pytest.fixture
+def mock_openai_env(monkeypatch):
+    """Set OpenAI environment variables for testing."""
+    from orchestrator.config import Settings
+    monkeypatch.setattr(Settings, "OPENAI_API_KEY", "test-openai-key-12345")
+    monkeypatch.setattr(Settings, "OPENAI_BASE_URL", "https://fake-openai.example.com")
+    monkeypatch.setattr(Settings, "OPENAI_MODEL", "test-gpt-model")
+
+
+@pytest.fixture
+def cost_tracker():
+    """Provide a fresh CostTracker instance."""
+    from orchestrator.llm.cost_tracker import CostTracker
+    return CostTracker()

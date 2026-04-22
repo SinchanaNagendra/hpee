@@ -5,6 +5,7 @@ import typer
 
 from orchestrator.cli import console
 from orchestrator.core.workflow import WorkflowOrchestrator
+from orchestrator.scaffold_templates import get_template
 from orchestrator.tools.file_manager import FileManager
 
 app = typer.Typer(help="AI Development Orchestrator — Generate, validate, and complete Python projects.")
@@ -91,6 +92,41 @@ def project(
         project_type=type,
         is_project_mode=True,
     )
+
+
+@app.command()
+def init(
+    name: str = typer.Argument(..., help="Project name"),
+    type: str = typer.Option("library", "--type", "-t", help="Project type: fastapi|flask|cli|library|script"),
+    output_dir: str = typer.Option(".", "--output-dir", "-o", help="Parent directory for the project"),
+    git: bool = typer.Option(True, "--git/--no-git", help="Initialize a git repository"),
+):
+    """Scaffold a new Python project with standard structure and config files.
+
+    Creates a boilerplate project from a template — no LLM calls needed.
+    """
+    console.print_header()
+    console.console.print(f"[bold]Scaffolding project:[/bold] [cyan]{name}[/cyan]  [bold]Type:[/bold] [cyan]{type}[/cyan]\n")
+
+    try:
+        template = get_template(type, name)
+    except ValueError as e:
+        console.console.print(f"[red]{e}[/red]")
+        raise typer.Exit(code=1)
+
+    project_path = FileManager.create_project_structure(output_dir, name, template)
+
+    if git:
+        FileManager.git_init(project_path)
+
+    tree = FileManager.build_project_tree(project_path)
+    console.display_project_tree(tree, title="Generated Project Structure")
+
+    console.console.print(f"\n[green]Project created at {project_path}[/green]")
+    console.console.print("[dim]Next steps:[/dim]")
+    console.console.print(f"[dim]  cd {name}[/dim]")
+    console.console.print("[dim]  python -m venv .venv && source .venv/bin/activate[/dim]")
+    console.console.print("[dim]  pip install -e .[/dim]")
 
 
 def _derive_project_name(requirements: List[str]) -> str:
