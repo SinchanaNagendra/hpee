@@ -1,4 +1,7 @@
 import difflib
+import io
+import os
+import sys
 from typing import List, Tuple
 
 from rich.console import Console
@@ -9,7 +12,18 @@ from rich.text import Text
 
 from ..config import settings
 
-console = Console()
+# Ensure stdout can handle Unicode (emojis/braille spinners) on Windows.
+# Rich's legacy Windows renderer uses Win32 console API which encodes via
+# cp1252 and crashes on characters outside that codepage.  By wrapping
+# stdout.buffer in a UTF-8 TextIOWrapper and passing it to Console(file=...),
+# Rich uses ANSI escape sequences instead of the Win32 renderer.
+if sys.platform == "win32":
+    _stdout_wrapper = io.TextIOWrapper(
+        sys.stdout.buffer, encoding="utf-8", errors="replace", line_buffering=True
+    )
+    console = Console(file=_stdout_wrapper, force_terminal=True)
+else:
+    console = Console()
 
 
 # ---------------------------------------------------------------------------

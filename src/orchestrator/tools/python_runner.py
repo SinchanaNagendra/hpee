@@ -146,6 +146,32 @@ class PythonRunner:
     @staticmethod
     def _run_pytest_locally(abs_directory: str):
         logger.info("Running local pytest in: %s", abs_directory)
+
+        # Build PYTHONPATH so generated packages are importable.
+        # Generated projects may place packages under:
+        #   workspace/<project>/src/<package>/
+        #   workspace/<project>/<package>/
+        #   workspace/src/<package>/
+        #   workspace/<package>/
+        python_paths: list[str] = [abs_directory]
+        root = Path(abs_directory)
+        for init_file in root.rglob("__init__.py"):
+            # The package root is the *parent* of the directory containing __init__.py
+            pkg_dir = init_file.parent  # e.g. workspace/proj/src/todo_app
+            pkg_root = str(pkg_dir.parent)  # e.g. workspace/proj/src
+            if pkg_root not in python_paths:
+                python_paths.append(pkg_root)
+
+        # Also add any `src/` directories found directly (pip src-layout convention)
+        for src_dir in root.rglob("src"):
+            src_str = str(src_dir)
+            if src_dir.is_dir() and src_str not in python_paths:
+                python_paths.append(src_str)
+
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(python_paths)
+        logger.info("Local pytest PYTHONPATH: %s", env["PYTHONPATH"])
+
         command = [
             "pytest",
             abs_directory,
@@ -161,6 +187,8 @@ class PythonRunner:
                 capture_output=True,
                 text=True,
                 timeout=PythonRunner.PYTEST_TIMEOUT_SECONDS,
+                cwd=abs_directory,
+                env=env,
             )
 
             output = result.stdout + result.stderr

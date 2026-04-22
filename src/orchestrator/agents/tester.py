@@ -86,7 +86,12 @@ class TesterAgent(BaseAgent):
             return context
 
     def _generate_tests(self, source_code: str, source_filename: str) -> str:
-        module_name = source_filename.replace(".py", "")
+        # Convert file path to a Python dotted module name.
+        # e.g. "src/todo_app/main.py" -> "todo_app.main"
+        module_name = source_filename.replace(".py", "").replace("\\", "/").replace("/", ".")
+        # Strip leading "src." prefix (standard Python src-layout convention)
+        if module_name.startswith("src."):
+            module_name = module_name[4:]
 
         func_names = re.findall(r"def\s+(\w+)\s*\(", source_code)
         func_list = ", ".join(func_names) if func_names else "the functions"

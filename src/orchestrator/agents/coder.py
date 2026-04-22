@@ -29,7 +29,7 @@ class CoderAgent(BaseAgent):
             },
             "summary": {"type": "string"},
         },
-        "required": ["files"],
+        "required": ["files", "summary"],
         "additionalProperties": False,
     }
 

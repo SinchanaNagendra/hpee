@@ -46,14 +46,8 @@ class GeminiClient(BaseLLMClient):
                     "temperature": 0.3,
                 }
                 if response_schema is not None:
-                    request_kwargs["response_format"] = {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "coder_response",
-                            "schema": response_schema,
-                            "strict": True,
-                        },
-                    }
+                    request_kwargs["response_format"] = {"type": "json_object"}
+                    request_kwargs["max_tokens"] = 16384
 
                 response = self.client.chat.completions.create(
                     **request_kwargs,
