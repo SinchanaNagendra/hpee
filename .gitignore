@@ -19,6 +19,7 @@ ENV/
 .coverage.*
 htmlcov/
 coverage.xml
+output/
 
 # Type checker and lint caches
 .mypy_cache/
@@ -46,3 +47,4 @@ Thumbs.db
 
 .claude/
 sprint/
+features.md
