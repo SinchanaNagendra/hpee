@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -271,10 +272,37 @@ class CoderAgent(BaseAgent):
 
     @staticmethod
     def _parse_structured_response(raw_response: str, default_filename: str = "main.py") -> Dict[str, str]:
+        # Strip markdown code fences that some models wrap around JSON
+        cleaned = raw_response.strip()
+        cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned)
+        cleaned = re.sub(r'\s*```\s*$', '', cleaned)
+
+        payload = None
+        last_error = None
+
+        # Attempt 1: Parse cleaned response directly
         try:
-            payload = json.loads(raw_response)
+            payload = json.loads(cleaned)
         except json.JSONDecodeError as exc:
-            raise LLMResponseParseError(f"Invalid JSON response from model: {exc}") from exc
+            last_error = exc
+            logger.warning("Initial JSON parse failed: %s. Attempting repair...", exc)
+
+        # Attempt 2: Try to repair truncated JSON
+        if payload is None:
+            try:
+                repaired = GeminiClient._try_repair_json(cleaned)
+                payload = json.loads(repaired)
+                logger.info("JSON repair succeeded.")
+            except json.JSONDecodeError as exc:
+                last_error = exc
+
+        if payload is None:
+            raise LLMResponseParseError(
+                f"Invalid JSON response from model: {last_error}. "
+                "This is likely caused by the response being truncated due to "
+                "output token limits. Try simplifying your requirements or "
+                "splitting the project into smaller parts."
+            )
 
         files = payload.get("files")
         if not isinstance(files, list) or not files:

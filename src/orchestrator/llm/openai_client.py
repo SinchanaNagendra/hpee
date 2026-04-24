@@ -50,7 +50,7 @@ class OpenAIClient(BaseLLMClient):
                 }
                 if response_schema is not None:
                     request_kwargs["response_format"] = {"type": "json_object"}
-                    request_kwargs["max_tokens"] = 16384
+                    request_kwargs["max_tokens"] = 65536
 
                 response = self.client.chat.completions.create(**request_kwargs)
 
