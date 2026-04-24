@@ -9,7 +9,7 @@ from ..agents.base import BaseAgent
 from ..core.context import FeedbackItem, WorkflowContext
 from ..exceptions import LLMError
 from ..llm.base import BaseLLMClient
-from ..llm.gemini_client import GeminiClient
+from ..llm.openai_client import OpenAIClient
 from ..logging_config import logger
 
 
@@ -18,7 +18,7 @@ class ReviewerAgent(BaseAgent):
 
     def __init__(self, llm: Optional[BaseLLMClient] = None):
         super().__init__(name="Reviewer Agent")
-        self.llm = llm or GeminiClient()
+        self.llm = llm or OpenAIClient()
         self._prompt_cache: dict = {}
 
     def execute(self, context: WorkflowContext) -> WorkflowContext:

@@ -8,7 +8,7 @@ from ..cli.console import display_code
 from ..core.context import WorkflowContext, FeedbackItem
 from ..exceptions import LLMError
 from ..llm.base import BaseLLMClient
-from ..llm.gemini_client import GeminiClient
+from ..llm.openai_client import OpenAIClient
 from ..logging_config import logger
 from ..tools.file_manager import FileManager
 from ..tools.python_runner import PythonRunner
@@ -24,7 +24,7 @@ class TesterAgent(BaseAgent):
         runner: Optional[PythonRunner] = None,
     ):
         super().__init__(name="Tester Agent")
-        self.llm = llm or GeminiClient()
+        self.llm = llm or OpenAIClient()
         self.file_manager = file_manager or FileManager()
         self.runner = runner or PythonRunner()
         self._prompt_cache: dict = {}

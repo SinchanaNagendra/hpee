@@ -8,7 +8,7 @@ from ..core.context import FeedbackItem, WorkflowContext
 from ..core.guardrails import evaluate_guardrails, should_block_guardrail
 from ..exceptions import LLMError, LLMResponseParseError, GuardrailViolation
 from ..llm.base import BaseLLMClient
-from ..llm.gemini_client import GeminiClient
+from ..llm.openai_client import OpenAIClient
 from ..logging_config import logger
 
 
@@ -38,7 +38,7 @@ class CoderAgent(BaseAgent):
 
     def __init__(self, llm: Optional[BaseLLMClient] = None):
         super().__init__(name="Coder Agent")
-        self.llm = llm or GeminiClient()
+        self.llm = llm or OpenAIClient()
         self._prompt_cache: Dict[str, str] = {}
 
     # ------------------------------------------------------------------
@@ -290,7 +290,7 @@ class CoderAgent(BaseAgent):
         # Attempt 2: Try to repair truncated JSON
         if payload is None:
             try:
-                repaired = GeminiClient._try_repair_json(cleaned)
+                repaired = OpenAIClient._try_repair_json(cleaned)
                 payload = json.loads(repaired)
                 logger.info("JSON repair succeeded.")
             except json.JSONDecodeError as exc:
