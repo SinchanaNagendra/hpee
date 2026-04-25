@@ -1,0 +1,171 @@
+--- CODE ---
+```python
+import pandas as pd
+import numpy as np
+
+def check_data_types(data):
+    for column in data.columns:
+        if data[column].dtype == 'object':
+            print(f"Column {column} is of type object")
+        elif data[column].dtype == 'int64':
+            print(f"Column {column} is of type int")
+        elif data[column].dtype == 'float64':
+            print(f"Column {column} is of type float")
+        else:
+            print(f"Column {column} is of type {data[column].dtype}")
+
+def check_missing_values(data):
+    for column in data.columns:
+        missing_values = data[column].isnull().sum()
+        if missing_values > 0:
+            print(f"Column {column} has {missing_values} missing values")
+        else:
+            print(f"Column {column} has no missing values")
+
+def check_outliers(data):
+    for column in data.columns:
+        if data[column].dtype in ['int64', 'float64']:
+            q1 = data[column].quantile(0.25)
+            q3 = data[column].quantile(0.75)
+            iqr = q3 - q1
+            lower_bound = q1 - 1.5 * iqr
+            upper_bound = q3 + 1.5 * iqr
+            outliers = data[(data[column] < lower_bound) | (data[column] > upper_bound)]
+            if not outliers.empty:
+                print(f"Column {column} has outliers")
+            else:
+                print(f"Column {column} has no outliers")
+
+def main():
+    data = pd.DataFrame({
+        'A': [1, 2, 3, 4, 5],
+        'B': [1.0, 2.0, 3.0, 4.0, 5.0],
+        'C': ['a', 'b', 'c', 'd', 'e'],
+        'D': [10, 20, 30, 40, 50]
+    })
+    check_data_types(data)
+    check_missing_values(data)
+    check_outliers(data)
+
+if __name__ == "__main__":
+    main()
+```
+
+--- TESTS ---
+import pytest
+import pandas as pd
+import numpy as np
+from io import StringIO
+import sys
+
+def check_data_types(data):
+    for column in data.columns:
+        if data[column].dtype == 'object':
+            print(f"Column {column} is of type object")
+        elif data[column].dtype == 'int64':
+            print(f"Column {column} is of type int")
+        elif data[column].dtype == 'float64':
+            print(f"Column {column} is of type float")
+        else:
+            print(f"Column {column} is of type {data[column].dtype}")
+
+def check_missing_values(data):
+    for column in data.columns:
+        missing_values = data[column].isnull().sum()
+        if missing_values > 0:
+            print(f"Column {column} has {missing_values} missing values")
+        else:
+            print(f"Column {column} has no missing values")
+
+def check_outliers(data):
+    for column in data.columns:
+        if data[column].dtype in ['int64', 'float64']:
+            q1 = data[column].quantile(0.25)
+            q3 = data[column].quantile(0.75)
+            iqr = q3 - q1
+            lower_bound = q1 - 1.5 * iqr
+            upper_bound = q3 + 1.5 * iqr
+            outliers = data[(data[column] < lower_bound) | (data[column] > upper_bound)]
+            if not outliers.empty:
+                print(f"Column {column} has outliers")
+            else:
+                print(f"Column {column} has no outliers")
+
+def main():
+    data = pd.DataFrame({
+        'A': [1, 2, 3, 4, 5],
+        'B': [1.0, 2.0, 3.0, 4.0, 5.0],
+        'C': ['a', 'b', 'c', 'd', 'e'],
+        'D': [10, 20, 30, 40, 50]
+    })
+    check_data_types(data)
+    check_missing_values(data)
+    check_outliers(data)
+
+def test_check_data_types(capsys):
+    data = pd.DataFrame({
+        'A': [1, 2, 3, 4, 5],
+        'B': [1.0, 2.0, 3.0, 4.0, 5.0],
+        'C': ['a', 'b', 'c', 'd', 'e'],
+        'D': [10, 20, 30, 40, 50]
+    })
+    check_data_types(data)
+    captured = capsys.readouterr()
+    assert "Column A is of type int" in captured.out
+    assert "Column B is of type float" in captured.out
+    assert "Column C is of type object" in captured.out
+    assert "Column D is of type int" in captured.out
+
+def test_check_missing_values(capsys):
+    data = pd.DataFrame({
+        'A': [1, 2, 3, 4, 5],
+        'B': [1.0, 2.0, 3.0, 4.0, 5.0],
+        'C': ['a', 'b', 'c', 'd', 'e'],
+        'D': [10, 20, 30, 40, 50]
+    })
+    check_missing_values(data)
+    captured = capsys.readouterr()
+    assert "Column A has no missing values" in captured.out
+    assert "Column B has no missing values" in captured.out
+    assert "Column C has no missing values" in captured.out
+    assert "Column D has no missing values" in captured.out
+
+def test_check_missing_values_with_missing(capsys):
+    data = pd.DataFrame({
+        'A': [1, 2, 3, 4, np.nan],
+        'B': [1.0, 2.0, 3.0, 4.0, 5.0],
+        'C': ['a', 'b', 'c', 'd', 'e'],
+        'D': [10, 20, 30, 40, 50]
+    })
+    check_missing_values(data)
+    captured = capsys.readouterr()
+    assert "Column A has 1 missing values" in captured.out
+    assert "Column B has no missing values" in captured.out
+    assert "Column C has no missing values" in captured.out
+    assert "Column D has no missing values" in captured.out
+
+def test_check_outliers(capsys):
+    data = pd.DataFrame({
+        'A': [1, 2, 3, 4, 5],
+        'B': [1.0, 2.0, 3.0, 4.0, 5.0],
+        'C': ['a', 'b', 'c', 'd', 'e'],
+        'D': [10, 20, 30, 40, 50]
+    })
+    check_outliers(data)
+    captured = capsys.readouterr()
+    assert "Column A has no outliers" in captured.out
+    assert "Column B has no outliers" in captured.out
+    assert "Column D has no outliers" in captured.out
+
+def test_check_outliers_with_outlier(capsys):
+    data = pd.DataFrame({
+        'A': [1, 2, 3, 4, 100],
+        'B': [1.0, 2.0, 3.0, 4.0, 5.0],
+        'C': ['a', 'b', 'c', 'd', 'e'],
+        'D': [10, 20, 30, 40, 50]
+    })
+    check_outliers(data)
+    captured = capsys.readouterr()
+    assert "Column A has outliers" in captured.out
+    assert "Column B has no outliers" in captured.out
+    assert "Column D has no outliers" in captured.out
