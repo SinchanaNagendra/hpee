@@ -15,6 +15,8 @@
   - *Frontend Coder Agent*: Handles UI/UX generation.
   - *Backend Coder Agent*: Handles API, models, and business logic.
   - *Tester Agent*: Writes and runs tests.
+  - *Reviewer Agent*: Reviews the generated code for security, best practices, and code quality (acts as an automated code reviewer).
+  - *Validator Agent*: Validates the entire output against the original user prompt to ensure requirements are met before finalizing.
   - *DevOps Agent*: Handles Docker, CI/CD, and configurations.
 
 ### Parallel Execution
@@ -67,6 +69,7 @@
 - [ ] **Task 3.1**: Create `ParentAgent` class inheriting from `BaseAgent`.
 - [ ] **Task 3.2**: Implement task breakdown logic using the LLM to yield JSON structures of sub-tasks.
 - [ ] **Task 3.3**: Refactor existing `CoderAgent` and `TesterAgent` to accept specific, isolated sub-tasks rather than the entire global context.
+- [ ] **Task 3.4**: Integrate `ReviewerAgent` and `ValidatorAgent` into the workflow as quality gates to approve code before the Parent Agent marks the sub-task complete.
 
 ### Phase 4: Parallel Execution Engine
 - [ ] **Task 4.1**: Refactor the main orchestrator loop to use `asyncio.gather()` for independent agent tasks.
