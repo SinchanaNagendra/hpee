@@ -3,10 +3,10 @@ from typing import List, Optional
 
 import typer
 
-from orchestrator.cli import console
-from orchestrator.core.workflow import WorkflowOrchestrator
-from orchestrator.scaffold_templates import get_template
-from orchestrator.tools.file_manager import FileManager
+from .cli import console
+from .core.workflow import WorkflowOrchestrator
+from .scaffold_templates import get_template
+from .tools.file_manager import FileManager
 
 app = typer.Typer(help="AI Development Orchestrator — Generate, validate, and complete Python projects.")
 

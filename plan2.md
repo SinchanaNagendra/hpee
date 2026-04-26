@@ -75,3 +75,9 @@
 - [ ] **Task 4.1**: Refactor the main orchestrator loop to use `asyncio.gather()` for independent agent tasks.
 - [ ] **Task 4.2**: Implement a synchronization step in the `ParentAgent` to combine parallel code generation results (e.g., merging backend and frontend into the final workspace).
 - [ ] **Task 4.3**: Update the `TesterAgent` to run asynchronously as soon as a single module is generated, rather than waiting for the entire project to finish.
+
+### Phase 5: UI/UX and Interactive CLI Improvements (Inspired by `ai-coding-agent`)
+- [ ] **Task 5.1**: Build a comprehensive `TUI` (Terminal User Interface) class in `src/orchestrator/cli/tui.py` leveraging `rich` layouts, syntax highlighters, and live updating groups to stream agent text and format tool execution beautifully.
+- [ ] **Task 5.2**: Implement an Interactive Shell Loop (REPL) in the CLI entry point allowing users to converse continuously with the agents.
+- [ ] **Task 5.3**: Introduce slash commands (`/config`, `/model`, `/clear`, `/sessions`, `/checkpoint`) to allow real-time control over the session without restarting the script.
+- [ ] **Task 5.4**: Introduce a `ToolConfirmation` / Approval Policy system, asking the user via `Prompt.ask` before executing sensitive commands (like shell scripts or file overwrites) in the workspace.
