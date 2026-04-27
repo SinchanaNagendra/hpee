@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
-from orchestrator.core.context import WorkflowContext
+
+from ..core.context import WorkflowContext
 
 
 class BaseAgent(ABC):

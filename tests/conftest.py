@@ -94,20 +94,12 @@ def sample_project_source_code():
 
 
 @pytest.fixture
-def mock_env(monkeypatch):
-    """Set required environment variables for testing."""
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key-12345")
-    monkeypatch.setenv("GEMINI_BASE_URL", "https://fake-api.example.com")
-    monkeypatch.setenv("GEMINI_MODEL", "test-model")
-
-
-@pytest.fixture
-def mock_openai_env(monkeypatch):
-    """Set OpenAI environment variables for testing."""
+def mock_llm_env(monkeypatch):
+    """Set LLM environment variables for testing."""
     from orchestrator.config import Settings
-    monkeypatch.setattr(Settings, "OPENAI_API_KEY", "test-openai-key-12345")
-    monkeypatch.setattr(Settings, "OPENAI_BASE_URL", "https://fake-openai.example.com")
-    monkeypatch.setattr(Settings, "OPENAI_MODEL", "test-gpt-model")
+    monkeypatch.setattr(Settings, "LLM_API_KEY", "test-llm-key-12345")
+    monkeypatch.setattr(Settings, "LLM_BASE_URL", "https://fake-llm.example.com")
+    monkeypatch.setattr(Settings, "LLM_MODEL", "test-model")
 
 
 @pytest.fixture

@@ -92,3 +92,18 @@ def test_ensure_run_dirs():
         assert os.path.isdir(paths["artifacts"])
         assert os.path.isdir(paths["metrics"])
         assert os.path.isdir(paths["logs"])
+def test_build_project_tree_depth_limit():
+    """build_project_tree should respect max_depth."""
+    fm = FileManager()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Create a deep structure: a/b/c/d/e/f
+        path = Path(tmpdir) / "a" / "b" / "c" / "d" / "e" / "f"
+        path.mkdir(parents=True)
+        (path / "file.txt").touch()
+        
+        # depth 2 should only show up to a/b
+        tree = fm.build_project_tree(tmpdir, max_depth=2)
+        assert "a" in tree
+        assert "b" in tree
+        assert "c" not in tree
+        assert "file.txt" not in tree

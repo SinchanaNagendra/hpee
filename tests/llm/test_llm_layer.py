@@ -13,29 +13,28 @@ from orchestrator.exceptions import (
 from orchestrator.llm.cost_tracker import CostTracker, PRICING_TABLE
 from orchestrator.llm.factory import create_llm_client
 
-
 # ===================================================================
-# OpenAIClient tests
+# OpenAIClient (Generic LLM Client) tests
 # ===================================================================
-
 
 class TestOpenAIClient:
     def test_init_missing_api_key(self, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "")
+        from orchestrator.config import Settings
+        monkeypatch.setattr(Settings, "LLM_API_KEY", "")
         from orchestrator.llm.openai_client import OpenAIClient
 
-        with pytest.raises(ConfigurationError, match="OPENAI_API_KEY"):
+        with pytest.raises(ConfigurationError, match="LLM_API_KEY"):
             OpenAIClient()
 
-    def test_init_success(self, mock_openai_env):
+    def test_init_success(self, mock_llm_env):
         with patch("orchestrator.llm.openai_client.OpenAI"):
             from orchestrator.llm.openai_client import OpenAIClient
 
             client = OpenAIClient()
-            assert client._provider_name == "openai"
-            assert client.model == "test-gpt-model"
+            assert client._provider_name == "llm_provider"
+            assert client.model == "test-model"
 
-    def test_generate_success(self, mock_openai_env):
+    def test_generate_success(self, mock_llm_env):
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
         mock_response.choices[0].message.content = '{"result": "hello"}'
@@ -50,7 +49,7 @@ class TestOpenAIClient:
             result = client.generate("system", "user")
             assert '"result": "hello"' in result
 
-    def test_generate_with_schema(self, mock_openai_env):
+    def test_generate_with_schema(self, mock_llm_env):
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
         mock_response.choices[0].message.content = '{"files": []}'
@@ -68,7 +67,7 @@ class TestOpenAIClient:
             assert call_kwargs["response_format"] == {"type": "json_object"}
             assert "max_tokens" in call_kwargs
 
-    def test_rate_limit_retry(self, mock_openai_env):
+    def test_rate_limit_retry(self, mock_llm_env):
         from openai import RateLimitError
 
         mock_response = MagicMock()
@@ -88,7 +87,7 @@ class TestOpenAIClient:
             assert result == "ok"
             mock_sleep.assert_called_once()
 
-    def test_max_retries_exhausted(self, mock_openai_env):
+    def test_max_retries_exhausted(self, mock_llm_env):
         from openai import RateLimitError
 
         with patch("orchestrator.llm.openai_client.OpenAI") as MockOpenAI, \
@@ -101,7 +100,7 @@ class TestOpenAIClient:
             with pytest.raises(LLMError, match="Max retries"):
                 client.generate("sys", "usr", max_retries=2)
 
-    def test_api_error_raised(self, mock_openai_env):
+    def test_api_error_raised(self, mock_llm_env):
         from openai import APIError
 
         with patch("orchestrator.llm.openai_client.OpenAI") as MockOpenAI:
@@ -113,13 +112,13 @@ class TestOpenAIClient:
             with pytest.raises(LLMError, match="API Error"):
                 client.generate("sys", "usr")
 
-    def test_sanitize_control_chars(self, mock_openai_env):
+    def test_sanitize_control_chars(self, mock_llm_env):
         from orchestrator.llm.openai_client import OpenAIClient
 
         assert OpenAIClient._sanitize("hello<ctrl1>world") == "helloworld"
         assert OpenAIClient._sanitize("clean") == "clean"
 
-    def test_reports_usage_to_cost_tracker(self, mock_openai_env, cost_tracker):
+    def test_reports_usage_to_cost_tracker(self, mock_llm_env, cost_tracker):
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
         mock_response.choices[0].message.content = "ok"
@@ -139,11 +138,77 @@ class TestOpenAIClient:
             assert summary["total_prompt_tokens"] == 100
             assert summary["total_completion_tokens"] == 50
 
+    def test_json_repair_logic(self, mock_llm_env):
+        from orchestrator.llm.openai_client import OpenAIClient
+        # The logic is aggressive: it removes the last incomplete object entirely.
+        # Case 1: Truncated string in value -> Deletes the object if it's the only one
+        assert OpenAIClient._try_repair_json('{"key": "value') == ''
+        # Case 2: Truncated second object -> Keeps the first one
+        assert OpenAIClient._try_repair_json('{"a": 1}, {"b": 2') == '{"a": 1}'
+        # Case 3: Truncated array in object -> Deletes the object if it's the only one
+        assert OpenAIClient._try_repair_json('{"list": [1, 2') == ''
+
+    def test_generate_truncated_response_repair(self, mock_llm_env):
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        # Truncated path object inside list
+        mock_response.choices[0].message.content = '{"files": [{"path": "main.py"'
+        mock_response.choices[0].finish_reason = "length"
+        mock_response.usage.prompt_tokens = 10
+        mock_response.usage.completion_tokens = 50
+
+        with patch("orchestrator.llm.openai_client.OpenAI") as MockOpenAI:
+            MockOpenAI.return_value.chat.completions.create.return_value = mock_response
+            from orchestrator.llm.openai_client import OpenAIClient
+
+            client = OpenAIClient()
+            result = client.generate("sys", "usr", response_schema={"type": "object"})
+            # Should have been repaired by removing the partial object
+            assert result == '{"files": []}'
+
+    def test_transient_error_retry_timeout(self, mock_llm_env):
+        from openai import APITimeoutError
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "ok"
+        
+        with patch("orchestrator.llm.openai_client.OpenAI") as MockOpenAI, \
+             patch("orchestrator.llm.openai_client.time.sleep"):
+            mock_create = MockOpenAI.return_value.chat.completions.create
+            mock_create.side_effect = [APITimeoutError(request=MagicMock()), mock_response]
+            from orchestrator.llm.openai_client import OpenAIClient
+
+            client = OpenAIClient()
+            result = client.generate("sys", "usr")
+            assert result == "ok"
+            assert mock_create.call_count == 2
+
+    def test_unexpected_exception_handling(self, mock_llm_env):
+        with patch("orchestrator.llm.openai_client.OpenAI") as MockOpenAI:
+            mock_create = MockOpenAI.return_value.chat.completions.create
+            mock_create.side_effect = Exception("Critical System Failure")
+            from orchestrator.llm.openai_client import OpenAIClient
+
+            client = OpenAIClient()
+            with pytest.raises(LLMError, match="Unexpected LLM error"):
+                client.generate("sys", "usr")
+
+    def test_max_retries_reached_exhaustion(self, mock_llm_env):
+        from openai import RateLimitError
+        with patch("orchestrator.llm.openai_client.OpenAI") as MockOpenAI, \
+             patch("orchestrator.llm.openai_client.time.sleep"):
+            mock_create = MockOpenAI.return_value.chat.completions.create
+            mock_create.side_effect = RateLimitError("limit", response=MagicMock(), body=None)
+            from orchestrator.llm.openai_client import OpenAIClient
+
+            client = OpenAIClient()
+            with pytest.raises(LLMError, match="Max retries reached"):
+                client.generate("sys", "usr", max_retries=2)
+
 
 # ===================================================================
 # CostTracker tests
 # ===================================================================
-
 
 class TestCostTracker:
     def test_record_single_call(self, cost_tracker):
@@ -156,7 +221,7 @@ class TestCostTracker:
 
     def test_record_accumulates(self, cost_tracker):
         cost_tracker.record("gpt-4o-mini", "openai", 100, 50)
-        cost_tracker.record("gemini-2.5-flash", "gemini", 200, 80)
+        cost_tracker.record("gemini-1.5-flash", "llm_provider", 200, 80)
         summary = cost_tracker.get_summary()
         assert summary["calls"] == 2
         assert summary["total_prompt_tokens"] == 300
@@ -205,98 +270,18 @@ class TestCostTracker:
 # ClientFactory tests
 # ===================================================================
 
-
 class TestClientFactory:
-    def test_create_gemini_client(self, mock_env):
-        with patch("orchestrator.llm.factory.GeminiClient") as MockGemini:
-            instance = MagicMock()
-            MockGemini.return_value = instance
-            client = create_llm_client("gemini")
-            assert client is instance
-            MockGemini.assert_called_once()
-
-    def test_create_openai_client(self, mock_openai_env):
+    def test_create_llm_client(self, mock_llm_env):
         with patch("orchestrator.llm.factory.OpenAIClient") as MockOpenAI:
             instance = MagicMock()
             MockOpenAI.return_value = instance
-            client = create_llm_client("openai")
+            client = create_llm_client()
             assert client is instance
             MockOpenAI.assert_called_once()
 
-    def test_unknown_provider_raises(self):
-        with pytest.raises(ConfigurationError, match="Unknown LLM provider"):
-            create_llm_client("claude")
-
-    def test_default_provider_is_gemini(self, mock_env):
-        with patch("orchestrator.llm.factory.GeminiClient") as MockGemini:
-            MockGemini.return_value = MagicMock()
-            create_llm_client()
-            MockGemini.assert_called_once()
-
-    def test_cost_tracker_attached(self, mock_env, cost_tracker):
-        with patch("orchestrator.llm.factory.GeminiClient") as MockGemini:
-            instance = MagicMock()
-            MockGemini.return_value = instance
-            create_llm_client("gemini", cost_tracker=cost_tracker)
-            instance.set_cost_tracker.assert_called_once_with(cost_tracker)
-
-    def test_case_insensitive_provider(self, mock_openai_env):
+    def test_cost_tracker_attached(self, mock_llm_env, cost_tracker):
         with patch("orchestrator.llm.factory.OpenAIClient") as MockOpenAI:
-            MockOpenAI.return_value = MagicMock()
-            create_llm_client("OpenAI")
-            MockOpenAI.assert_called_once()
-
-
-# ===================================================================
-# GeminiClient enhancement tests
-# ===================================================================
-
-
-class TestGeminiClientEnhancements:
-    def test_reports_usage(self, mock_env, cost_tracker):
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "result"
-        mock_response.usage.prompt_tokens = 80
-        mock_response.usage.completion_tokens = 40
-
-        with patch("orchestrator.llm.gemini_client.OpenAI") as MockOpenAI:
-            MockOpenAI.return_value.chat.completions.create.return_value = mock_response
-            from orchestrator.llm.gemini_client import GeminiClient
-
-            client = GeminiClient()
-            client.set_cost_tracker(cost_tracker)
-            client.generate("sys", "usr")
-
-            summary = cost_tracker.get_summary()
-            assert summary["calls"] == 1
-            assert summary["total_prompt_tokens"] == 80
-
-    def test_transient_error_retry(self, mock_env):
-        from openai import APITimeoutError
-
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "ok"
-        mock_response.usage.prompt_tokens = 10
-        mock_response.usage.completion_tokens = 5
-
-        with patch("orchestrator.llm.gemini_client.OpenAI") as MockOpenAI, \
-             patch("orchestrator.llm.gemini_client.time.sleep"):
-            mock_create = MockOpenAI.return_value.chat.completions.create
-            mock_create.side_effect = [
-                APITimeoutError(request=MagicMock()),
-                mock_response,
-            ]
-            from orchestrator.llm.gemini_client import GeminiClient
-
-            client = GeminiClient()
-            result = client.generate("sys", "usr", max_retries=3)
-            assert result == "ok"
-
-    def test_provider_name_set(self, mock_env):
-        with patch("orchestrator.llm.gemini_client.OpenAI"):
-            from orchestrator.llm.gemini_client import GeminiClient
-
-            client = GeminiClient()
-            assert client._provider_name == "gemini"
+            instance = MagicMock()
+            MockOpenAI.return_value = instance
+            create_llm_client(cost_tracker=cost_tracker)
+            instance.set_cost_tracker.assert_called_once_with(cost_tracker)
