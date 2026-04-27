@@ -1,9 +1,7 @@
-# tests/test_system.py
 import sys
 import os
 import glob
 import shutil
-sys.path.append(".")
 
 from orchestrator.core.workflow import WorkflowOrchestrator
 from orchestrator.core.context import WorkflowContext

@@ -16,13 +16,13 @@ from ..logging_config import logger
 class OpenAIClient(BaseLLMClient):
     def __init__(self):
         super().__init__()
-        settings.validate_openai()
+        settings.validate_llm()
         self.client = OpenAI(
-            api_key=settings.OPENAI_API_KEY,
-            base_url=settings.OPENAI_BASE_URL,
+            api_key=settings.LLM_API_KEY,
+            base_url=settings.LLM_BASE_URL,
         )
-        self.model = settings.OPENAI_MODEL
-        self._provider_name = "openai"
+        self.model = settings.LLM_MODEL
+        self._provider_name = "llm_provider"
 
     @staticmethod
     def _sanitize(text: str) -> str:

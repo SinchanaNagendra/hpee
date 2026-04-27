@@ -8,10 +8,10 @@ load_dotenv(override=True)
 class Settings:
     PROJECT_NAME: str = "AI Development Orchestrator"
 
-    # OpenAI SDK Configuration (Can point to Gemini using base_url)
-    OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
-    OPENAI_BASE_URL: str = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-    OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    # LLM Configuration (OpenAI SDK compatible)
+    LLM_API_KEY: str = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or ""
+    LLM_BASE_URL: str = os.getenv("LLM_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+    LLM_MODEL: str = os.getenv("LLM_MODEL") or os.getenv("OPENAI_MODEL") or "gpt-4o-mini"
 
     # Cost tracking (0 = disabled)
     LLM_BUDGET_LIMIT_USD: float = float(os.getenv("LLM_BUDGET_LIMIT_USD", "0") or "0")
@@ -37,13 +37,13 @@ class Settings:
 
     @classmethod
     def validate(cls):
-        cls.validate_openai()
+        cls.validate_llm()
 
     @classmethod
-    def validate_openai(cls):
-        if not cls.OPENAI_API_KEY:
+    def validate_llm(cls):
+        if not cls.LLM_API_KEY:
             from .exceptions import ConfigurationError
-            raise ConfigurationError("OPENAI_API_KEY not found in environment variables.")
+            raise ConfigurationError("LLM_API_KEY (or OPENAI_API_KEY) not found in environment variables.")
 
 
 settings = Settings()

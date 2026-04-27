@@ -1,9 +1,7 @@
-# tests/test_coder_agent.py
 import sys
-sys.path.append(".") # Ensure src is discoverable
 
-from src.orchestrator.core.context import WorkflowContext
-from src.orchestrator.agents.coder import CoderAgent
+from orchestrator.core.context import WorkflowContext
+from orchestrator.agents.coder import CoderAgent
 
 def run_coder_test():
     print("--- Testing Coder Agent Isolation ---")

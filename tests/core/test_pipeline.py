@@ -1,11 +1,9 @@
-# tests/test_pipeline.py
 import sys
 import os
 import glob
-sys.path.append(".")
-
-from src.orchestrator.core.workflow import WorkflowOrchestrator
 import shutil
+
+from orchestrator.core.workflow import WorkflowOrchestrator
 
 def cleanup():
     if os.path.exists("output"):
